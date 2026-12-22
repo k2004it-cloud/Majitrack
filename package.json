@@ -1,0 +1,16 @@
+{
+    "name":  "majitrack",
+    "version":  "1.0.0",
+    "private":  true,
+    "workspaces":  [
+                       "frontend",
+                       "backend"
+                   ],
+    "scripts":  {
+                    "dev":  "concurrently -k -n api,web \"npm:dev:backend\" \"npm:dev:frontend\"",
+                    "dev:frontend":  "npm run dev --workspace @majitrack/frontend",
+                    "dev:backend":  "npm run dev --workspace @majitrack/backend",
+                    "build":  "npm run build --workspace @majitrack/backend \u0026\u0026 npm run build --workspace @majitrack/frontend",
+                    "typecheck":  "npm run typecheck --workspace @majitrack/backend \u0026\u0026 npm run typecheck --workspace @majitrack/frontend"
+                }
+}

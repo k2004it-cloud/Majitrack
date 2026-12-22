@@ -1,0 +1,18 @@
+﻿node_modules/
+.env
+.env.*
+!.env.example
+dist/
+build/
+coverage/
+__pycache__/
+.venv/
+venv/
+
+# Local SQLite data
+backend/data/*.sqlite
+backend/data/*.sqlite-shm
+backend/data/*.sqlite-wal
+
+# TypeScript build cache
+*.tsbuildinfo
