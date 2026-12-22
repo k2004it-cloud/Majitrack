@@ -29,19 +29,19 @@
 
 /* Dashboard layout aligned to the MajiTrack reference screen. */
 @media(min-width:761px){
-  .app-shell>.hero{width:357px;height:120px;padding:0 18px;gap:14px}
+  .app-shell>.hero{width:320px;height:120px;padding:0 18px;gap:14px}
   .app-shell>.hero .brandmark{flex-basis:51px;width:51px;height:51px;border-radius:12px}
   .app-shell>.hero .brandmark svg{width:30px;height:30px}
   .app-shell>.hero .brand{padding-right:36px}
   .app-shell>.hero .brand b{font-size:30px;letter-spacing:-1px}
   .app-shell>.hero .brand small{font-size:11px;margin-top:7px}
   .app-shell>.hero .collapse-toggle{right:12px;top:48px;width:34px;height:34px}
-  .app-shell>.nav{top:120px;width:357px;padding:35px 17px 24px;gap:5px}
+  .app-shell>.nav{top:120px;width:320px;padding:35px 17px 24px;gap:5px}
   .app-shell>.nav:before{font-size:12px;padding:6px 15px 14px}
   .app-shell>.nav button{min-height:56px;padding:12px 17px;gap:18px;font-size:16px}
   .app-shell>.nav .nav-icon{width:23px;height:23px;flex-basis:23px}
   .app-shell>.nav .nav-icon svg{width:23px;height:23px}
-  .app-shell>.content{margin-left:357px;padding:48px 58px 56px;min-height:calc(100vh - 50px)}
+  .app-shell>.content{margin-left:320px;padding:48px 58px 56px;min-height:calc(100vh - 50px)}
   .app-shell>.content .breadcrumbs{font-size:14px;margin-bottom:30px}
   .app-shell>.content .page-heading{margin-bottom:30px}
   .app-shell>.content .page-heading h1{font-size:36px;letter-spacing:-.5px}
@@ -78,4 +78,156 @@
 @media(max-width:760px){
   .app-shell>.hero{height:60px}
   .app-shell>.nav{top:60px}
+}
+
+/* Shared MajiTrack backdrop across the landing page and all workspace routes. */
+body {
+  background: linear-gradient(rgba(5, 24, 46, 0.48), rgba(5, 24, 46, 0.62)),
+    url('/majitrack-background.webp') center / cover fixed;
+}
+.landing {
+  background: linear-gradient(rgba(244, 247, 251, 0.88), rgba(244, 247, 251, 0.91)),
+    url('/majitrack-background.webp') center / cover fixed;
+}
+.app-shell {
+  background: transparent;
+}
+.app-shell > .content {
+  background: rgba(244, 247, 251, 0.86);
+  backdrop-filter: blur(2px);
+}
+@media (max-width: 760px) {
+  body,
+  .landing {
+    background-attachment: scroll;
+  }
+}
+
+/* Keep the workspace canvas close to the reference dashboard. */
+.app-shell {
+  background: #f4f7fb;
+}
+.app-shell > .content {
+  background: #f4f7fb;
+  backdrop-filter: none;
+}
+@media (min-width: 1201px) and (max-width: 1500px) {
+  .app-shell > .hero {
+    height: 96px;
+  }
+  .app-shell:not(.sidebar-collapsed) > .hero,
+  .app-shell:not(.sidebar-collapsed) > .nav {
+    width: 270px;
+  }
+  .app-shell > .nav {
+    top: 96px;
+    padding: 22px 12px 18px;
+  }
+  .app-shell > .nav button {
+    min-height: 44px;
+    padding: 8px 12px;
+    gap: 12px;
+    font-size: 14px;
+  }
+  .app-shell > .nav:before {
+    padding: 4px 12px 10px;
+  }
+  .app-shell:not(.sidebar-collapsed) > .content,
+  .app-shell:not(.sidebar-collapsed) > footer {
+    margin-left: 270px;
+  }
+  .sidebar-collapsed > .hero,
+  .sidebar-collapsed > .nav {
+    width: 72px;
+  }
+  .sidebar-collapsed > .content,
+  .sidebar-collapsed > footer {
+    margin-left: 72px;
+  }
+  .app-shell > .content {
+    padding: 32px 32px 44px;
+  }
+  .app-shell > .hero .brandmark {
+    flex-basis: 42px;
+    width: 42px;
+    height: 42px;
+  }
+  .app-shell > .hero .brandmark svg {
+    width: 25px;
+    height: 25px;
+  }
+  .app-shell > .hero .brand b {
+    font-size: 25px;
+  }
+  .app-shell > .hero .brand small {
+    font-size: 9px;
+  }
+  .app-shell > .content .page-heading h1 {
+    font-size: 29px;
+  }
+  .app-shell > .content .page-heading .eyebrow {
+    font-size: 11px;
+    letter-spacing: 1.2px;
+  }
+  .app-shell > .content .demo-role-label select {
+    min-width: 185px;
+    max-width: 205px;
+    padding: 11px 13px;
+    font-size: 14px;
+  }
+  .app-shell > .content .demo-tag {
+    padding: 10px 12px;
+    font-size: 12px;
+  }
+  .app-shell .metric {
+    min-height: 118px;
+    padding: 16px;
+    gap: 10px;
+  }
+  .app-shell .metric-icon {
+    flex: 0 0 44px;
+    width: 44px;
+    height: 44px;
+  }
+  .app-shell .metric strong {
+    font-size: 28px;
+  }
+  .app-shell .metric small {
+    font-size: 16px;
+  }
+  .app-shell .metric em {
+    font-size: 12px;
+  }
+  .app-shell .dashboard-grid {
+    grid-template-columns: minmax(0, 1.65fr) minmax(260px, 1fr);
+  }
+}
+@media (min-width: 761px) and (max-width: 1200px) {
+  .app-shell:not(.sidebar-collapsed) > .hero,
+  .app-shell:not(.sidebar-collapsed) > .nav {
+    width: 270px;
+  }
+  .app-shell:not(.sidebar-collapsed) > .nav {
+    top: 120px;
+  }
+  .app-shell:not(.sidebar-collapsed) > .content,
+  .app-shell:not(.sidebar-collapsed) > footer {
+    margin-left: 270px;
+  }
+  .app-shell > .content {
+    padding: 32px 28px 44px;
+  }
+  .app-shell > .hero .brand b {
+    font-size: 25px;
+  }
+  .app-shell > .hero .brand small {
+    font-size: 9px;
+  }
+  .app-shell > .content .page-heading h1 {
+    font-size: 29px;
+  }
+  .app-shell > .content .demo-role-label select {
+    min-width: 180px;
+    max-width: 205px;
+  }
 }

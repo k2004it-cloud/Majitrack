@@ -18,8 +18,8 @@ const rolePages: Record<Role, Page[]> = {
   customer_service: ['Dashboard','Incidents','Customers','Reports','Notifications'],
   customer: ['Customer Portal','Report an Issue','Notifications'],
 };
-const route = (page: Page) => page === 'Landing' ? '/' : `/app/${page.toLowerCase().replaceAll(' ', '-')}`;
-const pageFromPath = (): Page => location.pathname === '/' ? 'Landing' : (['Dashboard','Executive View','Water Monitoring','GIS Map','Incidents','Work Orders','Field Operations','Customers','Reports','Analytics','Notifications','Settings','Customer Portal','Report an Issue','Field Officer'] as Page[]).find(p => route(p) === location.pathname) ?? 'Dashboard';
+const route = (page: Page) => page === 'Landing' ? '/landing' : `/app/${page.toLowerCase().replaceAll(' ', '-')}`;
+const pageFromPath = (): Page => location.pathname === '/landing' ? 'Landing' : (['Dashboard','Executive View','Water Monitoring','GIS Map','Incidents','Work Orders','Field Operations','Customers','Reports','Analytics','Notifications','Settings','Customer Portal','Report an Issue','Field Officer'] as Page[]).find(p => route(p) === location.pathname) ?? 'Dashboard';
 const iconFor: Record<string, React.ReactNode> = { Dashboard:<LayoutDashboard/>, 'Executive View':<BarChart3/>, 'Water Monitoring':<Droplet/>, 'GIS Map':<Map/>, Incidents:<Activity/>, 'Work Orders':<ClipboardList/>, 'Field Operations':<Wrench/>, Customers:<Users/>, Reports:<FileBarChart2/>, Analytics:<Gauge/>, Notifications:<Bell/>, Settings:<Settings2/>, 'Customer Portal':<Building2/>, 'Report an Issue':<CircleHelp/>, 'Field Officer':<BriefcaseBusiness/> };
 
 function App() {
@@ -53,7 +53,7 @@ function App() {
   const createReport=async(event:FormEvent)=>{event.preventDefault();if(step<3){setStep(step+1);return}try{const response=await api('/api/incidents',{method:'POST',body:JSON.stringify({type:issueType,...report})});const body=await response.json() as Incident|{error:string};if(!response.ok||!('id'in body))throw new Error('error'in body?body.error:'Report failed');setMessage(`Report ${body.id} was submitted.`);setIncidents(rows=>[body,...rows]);setIssueType('');setReport({location:'',details:'',contact:''});setStep(1)}catch(error){setMessage(error instanceof Error?error.message:'Could not submit report')}};
   const filtered=useMemo(()=>{const rows=incidents.filter(i=>(statusFilter==='All statuses'||i.status===statusFilter)&&`${i.id} ${i.type} ${i.location}`.toLowerCase().includes(search.toLowerCase()));return rows.sort((a,b)=>sort==='Location'?a.location.localeCompare(b.location):sort==='Priority'?['High','Medium','Low'].indexOf(a.priority)-['High','Medium','Low'].indexOf(b.priority):b.submitted.localeCompare(a.submitted))},[incidents,statusFilter,search,sort]);
   const pageSize=8,pageCount=Math.max(1,Math.ceil(filtered.length/pageSize)),pageRows=filtered.slice((tablePage-1)*pageSize,tablePage*pageSize);
-  if(page==='Landing')return <Landing explore={()=>go(role==='customer'?'Customer Portal':'Dashboard')}/>;
+  if(page==='Landing')return <Landing explore={()=>{setRole('administrator');go('Dashboard')}}/>;
   const title=page==='Dashboard'?`${roleNames[role]} overview`:page;
   const resolved=incidents.filter(i=>i.status==='Resolved').length,active=incidents.filter(i=>i.status==='In progress').length,open=incidents.filter(i=>i.status==='Open').length,high=incidents.filter(i=>i.priority==='High').length;
 

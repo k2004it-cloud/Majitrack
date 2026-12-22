@@ -1,16 +1,25 @@
 {
-    "name":  "majitrack",
-    "version":  "1.0.0",
-    "private":  true,
-    "workspaces":  [
-                       "frontend",
-                       "backend"
-                   ],
-    "scripts":  {
-                    "dev":  "concurrently -k -n api,web \"npm:dev:backend\" \"npm:dev:frontend\"",
-                    "dev:frontend":  "npm run dev --workspace @majitrack/frontend",
-                    "dev:backend":  "npm run dev --workspace @majitrack/backend",
-                    "build":  "npm run build --workspace @majitrack/backend \u0026\u0026 npm run build --workspace @majitrack/frontend",
-                    "typecheck":  "npm run typecheck --workspace @majitrack/backend \u0026\u0026 npm run typecheck --workspace @majitrack/frontend"
-                }
+    "name": "majitrack",
+    "version": "1.0.0",
+    "private": true,
+    "workspaces": [
+        "frontend",
+        "backend"
+    ],
+    "scripts": {
+        "dev": "concurrently -k -n api,web \"npm:dev:backend\" \"npm:dev:frontend\"",
+        "dev:frontend": "npm run dev --workspace @majitrack/frontend",
+        "dev:backend": "npm run dev --workspace @majitrack/backend",
+        "build": "npm run build --workspace @majitrack/backend && npm run build --workspace @majitrack/frontend",
+        "typecheck": "npm run typecheck --workspace @majitrack/backend && npm run typecheck --workspace @majitrack/frontend"
+    },
+    "devDependencies": {
+        "concurrently": "^10.1.0",
+        "typescript": "^7.1.2"
+    },
+    "allowScripts": {
+        "better-sqlite3@13.2.0": true,
+        "esbuild@0.28.2": true,
+        "esbuild@0.25.12": true
+    }
 }
