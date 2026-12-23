@@ -1,5 +1,6 @@
 import { FormEvent, useState } from 'react';
 import { apiRequest } from './api';
+import PlatformFooter from './components/PlatformFooter';
 
 export type AccountUser = { id: number; name: string; email: string; role: 'super_administrator' | 'administrator' | 'executive' | 'regional_manager' | 'technical_officer' | 'field_technician' | 'customer_service' | 'customer'; mustChangePassword?: boolean };
 
@@ -75,7 +76,8 @@ export default function Auth({ mode, onSuccess, onMode, onLanding, audience='cus
     }
   };
 
-  return <main className="auth-page">
+  return <>
+  <main className="auth-page">
     <section className="auth-card">
       <button className="auth-brand" onClick={onLanding} aria-label="Open MajiTrack public site"><img src="/majitrack-logo.webp" alt="MajiTrack" /></button>
       <p className="eyebrow">{audience==='staff'?'STAFF APPLICATION':'MAJI TRACK ACCOUNT'}</p>
@@ -95,5 +97,7 @@ export default function Auth({ mode, onSuccess, onMode, onLanding, audience='cus
       {audience==='customer'&&<p className="auth-switch">{register?'Already have an account?':'New customer?'} <button onClick={()=>onMode(register?'Login':'Register')}>{register?'Sign in':'Create an account'}</button></p>}
       {audience==='customer'&&<button className="auth-back" onClick={onLanding}>Back to MajiTrack</button>}
     </section>
-  </main>;
+  </main>
+  <PlatformFooter variant="auth" />
+  </>;
 }

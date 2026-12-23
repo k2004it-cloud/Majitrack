@@ -7,6 +7,7 @@ import Settings from './Settings';
 import { apiRequest } from './api';
 import { isStaffPath, pageFromPath, rolePages, route, staffPageFromPath, staffRoute, type Page, type Role } from './routes';
 import { clearPendingMutation, getPendingMutations } from './pwa/offlineQueue';
+import PlatformFooter from './components/PlatformFooter';
 import './styles.css';
 
 type Incident = { id: string; type: string; location: string; details?: string; contact?: string; status: 'Open' | 'In progress' | 'Resolved'; priority: 'High' | 'Medium' | 'Low'; submitted: string; assignedTeam?: string; latitude?:number; longitude?:number };
@@ -205,7 +206,7 @@ function App() {
   const filtered=useMemo(()=>{const rows=incidents.filter(i=>(statusFilter==='All statuses'||i.status===statusFilter)&&`${i.id} ${i.type} ${i.location}`.toLowerCase().includes(search.toLowerCase()));return rows.sort((a,b)=>sort==='Location'?a.location.localeCompare(b.location):sort==='Priority'?['High','Medium','Low'].indexOf(a.priority)-['High','Medium','Low'].indexOf(b.priority):b.submitted.localeCompare(a.submitted))},[incidents,statusFilter,search,sort]);
   const pageSize=8,pageCount=Math.max(1,Math.ceil(filtered.length/pageSize)),pageRows=filtered.slice((tablePage-1)*pageSize,tablePage*pageSize);
   useEffect(()=>{if(tablePage>pageCount)setTablePage(pageCount)},[pageCount,tablePage]);
-  if(!authChecked)return <div className="auth-loading">Connecting to your MajiTrack account…</div>;
+  if(!authChecked)return <><div className="auth-loading">Connecting to your MajiTrack account…</div><PlatformFooter variant="auth" /></>;
   if(location.pathname==='/'||page==='Landing'||(location.pathname.startsWith('/customer')&&!location.pathname.startsWith('/customer/login')&&!location.pathname.startsWith('/customer/register')))return <CustomerWebsite
     reportIssue={()=>{if(authUser?.role==='customer'){go('Report an Issue')}else{setCustomerAfterLogin('Report an Issue');history.pushState({},'', '/customer/login');setPage('Login')}}}
     trackIssue={()=>{if(authUser?.role==='customer'){go('Customer Portal')}else{setCustomerAfterLogin('Customer Portal');history.pushState({},'', '/customer/login');setPage('Login')}}}
@@ -217,7 +218,7 @@ function App() {
     return <Auth mode={page==='Register'?'Register':'Login'} onSuccess={onAuthenticated} onMode={(mode)=>{history.pushState({},'',mode==='Register'?'/customer/register':'/customer/login');setPage(mode)}} onLanding={()=>go('Landing')}/>;
   }
   if(authUser.mustChangePassword&&isStaffPath(location.pathname)){
-    return <main className="auth-page"><section className="auth-card"><p className="eyebrow">FIRST-TIME SECURITY SETUP</p><h1>Change your temporary password</h1><p className="auth-intro">Before accessing the staff application, enter the temporary password provided by your administrator and choose a new strong password.</p><form className="auth-form" onSubmit={changeTemporaryPassword}><label>Temporary password<input type="password" required autoComplete="current-password" value={temporaryPassword} onChange={e=>setTemporaryPassword(e.target.value)}/></label><label>New password<input type="password" required minLength={12} autoComplete="new-password" value={replacementPassword} onChange={e=>setReplacementPassword(e.target.value)}/><small>Use at least 12 characters with upper and lower case letters and a number.</small></label>{passwordChangeError&&<p className="auth-error" role="alert">{passwordChangeError}</p>}<button className="primary auth-submit">Change password and continue</button></form></section></main>;
+    return <><main className="auth-page"><section className="auth-card"><p className="eyebrow">FIRST-TIME SECURITY SETUP</p><h1>Change your temporary password</h1><p className="auth-intro">Before accessing the staff application, enter the temporary password provided by your administrator and choose a new strong password.</p><form className="auth-form" onSubmit={changeTemporaryPassword}><label>Temporary password<input type="password" required autoComplete="current-password" value={temporaryPassword} onChange={e=>setTemporaryPassword(e.target.value)}/></label><label>New password<input type="password" required minLength={12} autoComplete="new-password" value={replacementPassword} onChange={e=>setReplacementPassword(e.target.value)}/><small>Use at least 12 characters with upper and lower case letters and a number.</small></label>{passwordChangeError&&<p className="auth-error" role="alert">{passwordChangeError}</p>}<button className="primary auth-submit">Change password and continue</button></form></section></main><PlatformFooter variant="staff" /></>;
   }
   const title=page==='Dashboard'?`${roleNames[role]} overview`:page;
   const resolved=incidents.filter(i=>i.status==='Resolved').length,active=incidents.filter(i=>i.status==='In progress').length,open=incidents.filter(i=>i.status==='Open').length,high=incidents.filter(i=>i.priority==='High').length;
@@ -253,7 +254,7 @@ function App() {
 
       {page==='Executive View'&&null}
       {historyFor&&<div className="modal-backdrop" role="presentation" onClick={()=>setHistoryFor('')}><section className="activity-modal" role="dialog" aria-modal="true" aria-label={`History for ${historyFor}`} onClick={e=>e.stopPropagation()}><button className="modal-close" onClick={()=>setHistoryFor('')} aria-label="Close history">Close</button><p className="eyebrow">INCIDENT HISTORY</p><h2>{historyFor}</h2>{activityItems.length===0?<p>No activity recorded yet.</p>:<ol className="activity-list">{activityItems.map((entry,index)=><li key={`${entry.createdAt}-${index}`}><b>{entry.action}</b><time>{new Date(entry.createdAt).toLocaleString()}</time></li>)}</ol>}</section></div>}
-    </main><footer>MAJITRACK | WATER OPERATIONS</footer>
+    </main><PlatformFooter variant="staff" />
   </div>;
 }
 

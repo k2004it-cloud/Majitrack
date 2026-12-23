@@ -1,4 +1,5 @@
 import React from 'react';
+import PlatformFooter from './components/PlatformFooter';
 import { Activity, Bell, Building2, Droplet, CircleHelp, MapPin } from 'lucide-react';
 
 export default function Landing({ staffSignIn, reportIssue, customerPortal }: {
@@ -69,6 +70,7 @@ export default function Landing({ staffSignIn, reportIssue, customerPortal }: {
         <span>MajiTrack Customer Service</span>
         <button onClick={staffSignIn}>Staff sign in</button>
       </footer>
+      <PlatformFooter variant="public" />
     </div>
   );
 }

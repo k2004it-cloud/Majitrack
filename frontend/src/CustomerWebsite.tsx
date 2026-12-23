@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Bell, Building2, CircleHelp, Droplet, FileText, Phone, Wrench } from 'lucide-react';
+import PlatformFooter from './components/PlatformFooter';
 
 type Section = 'Home'|'About'|'Water services'|'Announcements'|'Maintenance'|'Customer services'|'FAQs'|'Contact';
 
@@ -49,5 +50,6 @@ export default function CustomerWebsite({ reportIssue, trackIssue }: {
     </main>
 
     <footer className="customer-site-footer"><div><b>MajiTrack</b><p>Customer water service platform</p></div><nav><button onClick={()=>go('About')}>About</button><button onClick={()=>go('FAQs')}>FAQs</button><button onClick={()=>go('Contact')}>Contact</button></nav></footer>
+    <PlatformFooter variant="public" />
   </div>;
 }
