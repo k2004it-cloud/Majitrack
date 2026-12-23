@@ -1,12 +1,77 @@
 import React from 'react';
+import { Activity, Bell, Building2, Droplet, CircleHelp, MapPin } from 'lucide-react';
 
-export default function Landing({ explore }: { explore: () => void }) {
-  return <div className="landing">
-    <header className="public-nav"><a className="public-brand" href="#home"><span className="logo-drop">M</span><span><b>MajiTrack</b><small>Monitor. Manage. Serve.</small></span></a><nav><a href="#home">Home</a><a href="#platform">Platform</a><a href="#solutions">Solutions</a><a href="#about">About</a></nav><button className="primary" onClick={explore}>Open demo workspace</button></header>
-    <section className="public-hero" id="home"><div className="hero-copy"><span className="hero-badge">SMART WATER MANAGEMENT PLATFORM</span><h1>Smarter water management.<br/><em>Better service delivery.</em></h1><p>MajiTrack connects distribution monitoring, incident response, field operations and customer updates in one workspace for water service teams.</p><div className="hero-actions"><button className="primary" onClick={explore}>Explore MajiTrack</button><a className="secondary-link" href="#solutions">Discover solutions</a></div><div className="trust-row"><span>Unified operations</span><span>Incident visibility</span><span>Customer service</span></div></div><div className="hero-product"><div className="product-window"><div className="window-top"><b>MajiTrack Operations</b><span>DEMO DATA</span></div><div className="product-body"><aside><b>Workspace</b><span className="on">Overview</span><span>Incidents</span><span>GIS map</span><span>Reports</span></aside><div className="preview-main"><small>OPERATIONS / OVERVIEW</small><h3>Service activity</h3><div className="preview-kpis"><div><small>Incidents</small><b>3</b><em>Demo records</em></div><div><small>In progress</small><b>2</b><em>Demo records</em></div><div><small>High priority</small><b>2</b><em>Demo records</em></div></div><div className="preview-panels"><div><b>Weekly activity</b><div className="preview-bars">{[35,57,45,76,50,85,64,92,55,78,65,96].map((h,i)=><i key={i} style={{height:`${h}%`}}/>)}</div><small>MON TUE WED THU FRI SAT SUN</small></div><div className="preview-map"><span>!</span><span>!</span><b>GIS preview</b></div></div><div className="preview-latest"><b>Recent activity</b><span>Pipe burst - Kileleshwa</span><span>Water leak - Westlands</span></div></div></div></div><div className="float-chip">Sample records only</div></div></section>
-    <section className="landing-section" id="solutions"><div className="section-intro"><span className="eyebrow">ONE CONNECTED PLATFORM</span><h2>Everything needed to manage water operations.</h2><p>Bring teams, service requests and operational information into one clear view.</p></div><div className="feature-grid">{[['01','Distribution monitoring','Review approved readings and service indicators.'],['02','Incident management','Record, assign and follow incidents through resolution.'],['03','Field operations','Coordinate technical teams and maintenance work.'],['04','Customer engagement','Help customers report issues and follow progress.']].map(([n,title,body])=><article className="feature-card" key={title}><span>{n}</span><h3>{title}</h3><p>{body}</p></article>)}</div></section>
-    <section className="process-section" id="platform"><span className="eyebrow">FROM SIGNAL TO SERVICE</span><h2>Monitor. Detect. Assign. Resolve. Analyse.</h2><div className="process-row">{[['01','Monitor'],['02','Detect'],['03','Assign'],['04','Resolve'],['05','Analyse']].map(([n,title])=><article className="process-step" key={n}><b>{n}</b><span>{title}</span><small>Connect operational signals and team actions.</small></article>)}</div></section>
-    <section className="benefit-section" id="about"><div><span className="eyebrow">MAJITRACK BY NEXTMIND</span><h2>Water operations, easier to understand.</h2><p>A structured demonstration workspace for service teams, field staff and customers.</p><button className="primary" onClick={explore}>Open demo workspace</button></div><ul>{['Operational visibility','Incident coordination','Field team updates','Customer report tracking','Structured reporting','Planning support'].map(item=><li key={item}><span>{item}</span></li>)}</ul></section>
-    <footer className="public-footer"><div><b>MajiTrack</b><p>Smart water management for a greater Nairobi.</p></div><div><b>Platform</b><a href="#platform">Operations workspace</a><a href="#solutions">Incident management</a></div><div><b>Developer</b><span>NextMind</span><span>Product demonstration</span></div><small className="copyright">Copyright 2026 NextMind. Demonstration platform.</small></footer>
-  </div>;
+export default function Landing({ staffSignIn, reportIssue, customerPortal }: {
+  staffSignIn: () => void;
+  reportIssue: () => void;
+  customerPortal: () => void;
+}) {
+  return (
+    <div className="public-app">
+      <header className="public-app-header">
+        <button className="public-app-brand" onClick={() => window.scrollTo({ top: 0 })}>
+          <span><Droplet /></span>
+          <b>Maji<span>Track</span></b>
+        </button>
+        <nav className="public-customer-nav" aria-label="Customer services">
+          <button className="active">Customer portal</button>
+          <button onClick={reportIssue}>Report an issue</button>
+          <button onClick={customerPortal}>Track a report</button>
+          <button onClick={customerPortal}>Notifications</button>
+        </nav>
+      </header>
+
+      <main className="public-app-main">
+        <section className="public-app-heading">
+          <div>
+            <p className="eyebrow">CUSTOMER PORTAL</p>
+            <h1>Water service assistance</h1>
+            <p>Report issues, review reports and follow updates from MajiTrack.</p>
+          </div>
+          <button className="primary" onClick={reportIssue}>Submit a report</button>
+        </section>
+
+        <section className="public-app-grid">
+          <article className="public-app-panel public-app-feature">
+            <span className="public-app-icon"><CircleHelp /></span>
+            <h2>Report a water problem</h2>
+            <p>Report a leak, pipe burst, interruption, low pressure or sewer problem.</p>
+            <button className="text-button" onClick={reportIssue}>Report an issue</button>
+          </article>
+          <article className="public-app-panel public-app-feature">
+            <span className="public-app-icon"><Activity /></span>
+            <h2>Track an incident</h2>
+            <p>Check status, assigned team and incident updates using your report reference.</p>
+            <button className="text-button" onClick={customerPortal}>Track report</button>
+          </article>
+          <article className="public-app-panel public-app-feature">
+            <span className="public-app-icon"><MapPin /></span>
+            <h2>Include the location</h2>
+            <p>Add an estate or landmark and optional latitude and longitude coordinates.</p>
+            <button className="text-button" onClick={reportIssue}>Add a report</button>
+          </article>
+          <article className="public-app-panel public-app-feature">
+            <span className="public-app-icon"><Bell /></span>
+            <h2>Track the response</h2>
+            <p>Receive updates when incident status or assigned response changes.</p>
+            <button className="text-button" onClick={customerPortal}>View updates</button>
+          </article>
+        </section>
+
+        <section className="public-app-help">
+          <div>
+            <p className="eyebrow">CUSTOMER SERVICE</p>
+            <h2>Manage your water service requests</h2>
+            <p>You can submit reports, track progress and view notifications from this customer area.</p>
+          </div>
+          <button className="primary" onClick={reportIssue}>Submit a report</button>
+        </section>
+      </main>
+
+      <footer className="public-app-footer">
+        <span>MajiTrack Customer Service</span>
+        <button onClick={staffSignIn}>Staff sign in</button>
+      </footer>
+    </div>
+  );
 }

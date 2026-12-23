@@ -1,50 +1,364 @@
 import cors from 'cors';
+import 'dotenv/config';
 import express, { NextFunction, Request, Response } from 'express';
 import Database from 'better-sqlite3';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
+import { randomBytes, createHash } from 'node:crypto';
+import helmet from 'helmet';
+import { isStrongPassword, isValidEmail, normalizeEmail } from './validation.js';
 
 type Role = 'administrator' | 'executive' | 'regional_manager' | 'technical_officer' | 'field_technician' | 'customer_service' | 'customer';
 type User = { id: number; name: string; email: string; role: Role };
-type Incident = { id: string; type: string; location: string; details: string; contact: string; status: 'Open' | 'In progress' | 'Resolved'; priority: 'High' | 'Medium' | 'Low'; submitted: string; assignedTeam: string; reportedBy: number };
+type Incident = { id: string; type: string; location: string; details: string; contact: string; status: 'Open' | 'In progress' | 'Resolved'; priority: 'High' | 'Medium' | 'Low'; submitted: string; assignedTeam: string; reportedBy: number; latitude?: number; longitude?: number };
+type PermissionAction = 'read' | 'create' | 'update' | 'assign';
+type RolePermissions = Record<Role, Record<PermissionAction, boolean>>;
 declare global { namespace Express { interface Request { user?: User } } }
 
 const app = express();
 const port = Number(process.env.PORT ?? 3000);
 const secret = process.env.JWT_SECRET ?? 'majitrack-development-secret-change-before-deploying';
+if (process.env.NODE_ENV === 'production' && (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32)) throw new Error('Set JWT_SECRET to a unique value of at least 32 characters in production');
 const dbPath = path.resolve(process.cwd(), 'data', 'majitrack.sqlite');
 mkdirSync(path.dirname(dbPath), { recursive: true });
 const db = new Database(dbPath);
 db.pragma('journal_mode = WAL');
 db.exec(`CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS incidents(id TEXT PRIMARY KEY, type TEXT NOT NULL, location TEXT NOT NULL, details TEXT NOT NULL, contact TEXT NOT NULL, status TEXT NOT NULL, priority TEXT NOT NULL, submitted TEXT NOT NULL, assigned_team TEXT NOT NULL, reported_by INTEGER NOT NULL REFERENCES users(id));
-CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY, incident_id TEXT NOT NULL, actor_id INTEGER NOT NULL, action TEXT NOT NULL, created_at TEXT NOT NULL);`);
-const demoUsers: Array<[string,string,Role]> = [
-  ['Maya Administrator','admin@majitrack.demo','administrator'],['Eli Executive','executive@majitrack.demo','executive'],['Ruth Regional Manager','regional@majitrack.demo','regional_manager'],['Tariq Technical Officer','technical@majitrack.demo','technical_officer'],['David Field Technician','field@majitrack.demo','field_technician'],['Sam Customer Service','service@majitrack.demo','customer_service'],['Amina Customer','customer@majitrack.demo','customer'],
-];
-const addUser = db.prepare('INSERT OR IGNORE INTO users(name,email,password_hash,role) VALUES(?,?,?,?)');
-for (const [name,email,role] of demoUsers) addUser.run(name,email,bcrypt.hashSync('MajiTrackDemo2026!',10),role);
-const seed = db.prepare('INSERT OR IGNORE INTO incidents(id,type,location,details,contact,status,priority,submitted,assigned_team,reported_by) VALUES(?,?,?,?,?,?,?,?,?,?)');
-const adminId = (db.prepare("SELECT id FROM users WHERE role='administrator'").get() as {id:number}).id;
-[
-  ['MT-2026-00486','Pipe burst','Kileleshwa','Pipe burst reported near Kileleshwa market.','demo contact','In progress','High','2026-12-22T08:42:00.000Z','Central Response',adminId],
-  ['MT-2026-00485','Water leak','Westlands','Water leak reported in Westlands.','demo contact','Open','High','2026-12-22T08:16:00.000Z','Westlands Team',adminId],
-  ['MT-2026-00484','Low pressure','Kibera','Low pressure reported in Kibera.','demo contact','In progress','Medium','2026-12-22T07:51:00.000Z','South Response',adminId],
-].forEach(row=>seed.run(...row));
-const listIncidents = db.prepare('SELECT i.id,i.type,i.location,i.details,i.status,i.priority,i.submitted,i.assigned_team AS assignedTeam,i.reported_by AS reportedBy FROM incidents i ORDER BY submitted DESC');
-const getIncident = db.prepare('SELECT i.id,i.type,i.location,i.details,i.status,i.priority,i.submitted,i.assigned_team AS assignedTeam,i.reported_by AS reportedBy FROM incidents i WHERE id=?');
+CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY, incident_id TEXT NOT NULL, actor_id INTEGER NOT NULL, action TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS user_preferences(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, email_notifications INTEGER NOT NULL DEFAULT 1, in_app_notifications INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS incident_sequences(year INTEGER PRIMARY KEY, next_number INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS work_orders(id TEXT PRIMARY KEY, incident_id TEXT, title TEXT NOT NULL, description TEXT NOT NULL, assigned_to INTEGER REFERENCES users(id), status TEXT NOT NULL, priority TEXT NOT NULL, due_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS telemetry_readings(id INTEGER PRIMARY KEY, site_name TEXT NOT NULL, sensor_id TEXT NOT NULL, metric TEXT NOT NULL, value REAL NOT NULL, unit TEXT NOT NULL, status TEXT NOT NULL, recorded_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS notifications(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,title TEXT NOT NULL,message TEXT NOT NULL,incident_id TEXT,read_at TEXT,created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS account_tokens(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,type TEXT NOT NULL,token_hash TEXT NOT NULL,expires_at TEXT NOT NULL,used_at TEXT,created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS login_attempts(key TEXT PRIMARY KEY,count INTEGER NOT NULL,reset_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_incidents_reported_by ON incidents(reported_by);
+CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status);
+CREATE INDEX IF NOT EXISTS idx_activity_incident_id ON activity(incident_id);`);
+db.exec('CREATE INDEX IF NOT EXISTS idx_telemetry_recorded_at ON telemetry_readings(recorded_at)');
+try { db.exec('ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1'); } catch { /* existing database already has the migration */ }
+try { db.exec('ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0'); } catch { /* existing database already has the migration */ }
+try { db.exec('ALTER TABLE incidents ADD COLUMN latitude REAL'); } catch { /* migration already applied */ }
+try { db.exec('ALTER TABLE incidents ADD COLUMN longitude REAL'); } catch { /* migration already applied */ }
+db.prepare("UPDATE users SET active=0 WHERE email LIKE '%@majitrack.demo'").run();
+const initializeIncidentSequences = db.transaction(() => {
+  const years = db.prepare("SELECT DISTINCT CAST(substr(id,4,4) AS INTEGER) AS year FROM incidents").all() as Array<{ year: number }>;
+  for (const { year } of years) {
+    const current = db.prepare("SELECT COALESCE(MAX(CAST(substr(id,-5) AS INTEGER)),0) AS number FROM incidents WHERE substr(id,4,4)=?").get(String(year)) as { number: number };
+    db.prepare('INSERT INTO incident_sequences(year,next_number) VALUES(?,?) ON CONFLICT(year) DO UPDATE SET next_number=CASE WHEN excluded.next_number>incident_sequences.next_number THEN excluded.next_number ELSE incident_sequences.next_number END').run(year, current.number);
+  }
+});
+initializeIncidentSequences();
+const bootstrapEmail = process.env.BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase();
+const bootstrapPassword = process.env.BOOTSTRAP_ADMIN_PASSWORD;
+const bootstrapName = process.env.BOOTSTRAP_ADMIN_NAME?.trim() || 'MajiTrack Administrator';
+if (bootstrapEmail && bootstrapPassword) {
+  db.prepare(`INSERT INTO users(name,email,password_hash,role,active) VALUES(?,?,?,'administrator',1)
+    ON CONFLICT(email) DO UPDATE SET name=excluded.name,password_hash=excluded.password_hash,role='administrator',active=1 WHERE users.active=0`)
+    .run(bootstrapName, bootstrapEmail, bcrypt.hashSync(bootstrapPassword, 12));
+}
+const settingDefaults = {
+  organization: { name: 'MajiTrack', serviceArea: 'Nairobi County', contactEmail: '', supportPhone: '', timezone: 'Africa/Nairobi' },
+  rolePermissions: {
+    executive: { read: true, create: false, update: false, assign: false },
+    regional_manager: { read: true, create: true, update: true, assign: true },
+    technical_officer: { read: true, create: false, update: true, assign: true },
+    field_technician: { read: true, create: false, update: true, assign: false },
+    customer_service: { read: true, create: true, update: true, assign: false },
+    customer: { read: true, create: true, update: false, assign: false },
+  },
+};
+const saveDefaultSetting = db.prepare('INSERT OR IGNORE INTO app_settings(key,value,updated_at) VALUES(?,?,?)');
+for (const [key, value] of Object.entries(settingDefaults)) saveDefaultSetting.run(key, JSON.stringify(value), new Date().toISOString());
+const listIncidents = db.prepare('SELECT i.id,i.type,i.location,i.details,i.status,i.priority,i.submitted,i.assigned_team AS assignedTeam,i.reported_by AS reportedBy,i.latitude,i.longitude FROM incidents i ORDER BY submitted DESC');
+const getIncident = db.prepare('SELECT i.id,i.type,i.location,i.details,i.status,i.priority,i.submitted,i.assigned_team AS assignedTeam,i.reported_by AS reportedBy,i.latitude,i.longitude FROM incidents i WHERE id=?');
 const audit = db.prepare('INSERT INTO activity(incident_id,actor_id,action,created_at) VALUES(?,?,?,?)');
 const allowed: Record<string,Role[]> = { read: ['administrator','executive','regional_manager','technical_officer','field_technician','customer_service','customer'], update: ['administrator','regional_manager','technical_officer','field_technician','customer_service'], assign: ['administrator','regional_manager','technical_officer'], create: ['administrator','customer_service','customer'] };
-app.use(cors({ origin: process.env.FRONTEND_ORIGIN ?? true })); app.use(express.json({limit:'100kb'}));
-app.get('/api/health',(_req,res)=>res.json({status:'ok',service:'majitrack-api',storage:'sqlite',mode:process.env.NODE_ENV==='production'?'production':'development'}));
-app.post('/api/auth/login',(req,res)=>{const {email,password}=req.body as {email?:string,password?:string};if(!email||!password)return res.status(400).json({error:'Email and password are required'});const record=db.prepare('SELECT id,name,email,password_hash AS passwordHash,role FROM users WHERE email=?').get(email.toLowerCase()) as (User&{passwordHash:string})|undefined;if(!record||!bcrypt.compareSync(password,record.passwordHash))return res.status(401).json({error:'Email or password is incorrect'});const user:User={id:record.id,name:record.name,email:record.email,role:record.role};res.json({token:jwt.sign(user,secret,{expiresIn:'12h'}),user});});
-const auth=(req:Request,res:Response,next:NextFunction)=>{const token=req.headers.authorization?.replace(/^Bearer\s+/i,'');if(!token){if(process.env.NODE_ENV!=='production'){const role=(req.header('x-demo-role')??'administrator') as Role;const demoRole:Role[]=['administrator','executive','regional_manager','technical_officer','field_technician','customer_service','customer'];if(!demoRole.includes(role))return res.status(400).json({error:'Invalid demonstration role'});req.user=db.prepare('SELECT id,name,email,role FROM users WHERE role=? LIMIT 1').get(role) as User;return next();}return res.status(401).json({error:'Sign in required'});}try{req.user=jwt.verify(token,secret) as User;next();}catch{return res.status(401).json({error:'Session expired. Sign in again.'});}};
-const roleCheck=(action:keyof typeof allowed)=>(req:Request,res:Response,next:NextFunction)=>req.user&&allowed[action].includes(req.user.role)?next():res.status(403).json({error:'Your role does not have permission for this action'});
-app.get('/api/incidents',auth,roleCheck('read'),(req,res)=>{let rows=listIncidents.all() as Incident[];if(req.user?.role==='customer')rows=rows.filter(i=>i.reportedBy===req.user?.id);res.json(rows);});
+const allowedOrigins = (process.env.FRONTEND_ORIGIN ?? '').split(',').map(origin => origin.trim()).filter(Boolean);
+app.use(helmet({crossOriginResourcePolicy:{policy:'cross-origin'}}));
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(origin)) return callback(null, true);
+    callback(new Error('Origin is not allowed'));
+  },
+  credentials: true,
+}));
+app.use(express.json({limit:'100kb'}));
+app.use((req,res,next)=>{
+  const started=Date.now();
+  res.on('finish',()=>{
+    if(req.path.startsWith('/api/'))console.log(JSON.stringify({method:req.method,path:req.path,status:res.statusCode,durationMs:Date.now()-started}));
+  });
+  next();
+});
+
+const loginRateLimit = (req: Request, res: Response, next: NextFunction) => {
+  const key = req.ip || req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  const attempt=db.prepare('SELECT count,reset_at AS resetAt FROM login_attempts WHERE key=?').get(key) as {count:number,resetAt:number}|undefined;
+  if (!attempt || attempt.resetAt <= now) {
+    db.prepare('INSERT INTO login_attempts(key,count,reset_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET count=1,reset_at=excluded.reset_at').run(key,1,now+15*60*1000);
+    return next();
+  }
+  if (attempt.count >= 10) return res.status(429).json({ error: 'Too many login attempts. Try again later.' });
+  db.prepare('UPDATE login_attempts SET count=count+1 WHERE key=?').run(key);
+  next();
+};
+app.get('/api/health',(_req,res)=>{
+  try{db.prepare('SELECT 1').get();res.json({status:'ok',service:'majitrack-api',storage:'sqlite',database:'connected',mode:process.env.NODE_ENV==='production'?'production':'development'});}
+  catch{res.status(503).json({status:'unhealthy',service:'majitrack-api',database:'disconnected'});}
+});
+const sessionCookie = 'majitrack_session';
+const setSession = (res:Response,user:User) => res.cookie(sessionCookie,jwt.sign(user,secret,{expiresIn:'12h'}),{httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',maxAge:12*60*60*1000,path:'/'});
+const cookieToken = (req:Request) => req.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith(`${sessionCookie}=`))?.slice(sessionCookie.length+1);
+app.post('/api/auth/login',loginRateLimit,(req,res)=>{const {email,password}=req.body as {email?:string,password?:string};if(!email||!password)return res.status(400).json({error:'Email and password are required'});const normalizedEmail=normalizeEmail(email);if(!isValidEmail(normalizedEmail))return res.status(400).json({error:'Enter a valid email address'});const record=db.prepare('SELECT id,name,email,password_hash AS passwordHash,role FROM users WHERE email=? AND active=1').get(normalizedEmail) as (User&{passwordHash:string})|undefined;if(!record||!bcrypt.compareSync(password,record.passwordHash))return res.status(401).json({error:'Email or password is incorrect'});db.prepare('DELETE FROM login_attempts WHERE key=?').run(req.ip||req.socket.remoteAddress||'unknown');const user:User={id:record.id,name:record.name,email:record.email,role:record.role};setSession(res,user);res.json({user});});
+app.post('/api/auth/register',(req,res)=>{const {name,email,password}=req.body as {name?:string,email?:string,password?:string};if(!name?.trim()||!email?.trim()||!password)return res.status(400).json({error:'Name, email and password are required'});const normalizedEmail=normalizeEmail(email);if(name.trim().length>100||!isValidEmail(normalizedEmail))return res.status(400).json({error:'Enter a valid email and a name of 100 characters or fewer'});if(!isStrongPassword(password))return res.status(400).json({error:'Use at least 12 characters with upper and lower case letters and a number'});try{const result=db.prepare("INSERT INTO users(name,email,password_hash,role) VALUES(?,?,?,'customer')").run(name.trim(),normalizedEmail,bcrypt.hashSync(password,12));const user={id:Number(result.lastInsertRowid),name:name.trim(),email:normalizedEmail,role:'customer' as Role};db.prepare('INSERT INTO user_preferences(user_id) VALUES(?)').run(user.id);setSession(res,user);res.status(201).json({user});}catch(error){if(error instanceof Error&&error.message.includes('UNIQUE'))return res.status(409).json({error:'An account with this email already exists'});res.status(500).json({error:'Could not create account'});}});
+app.post('/api/auth/forgot',(req,res)=>{
+  const normalizedEmail=normalizeEmail(typeof req.body?.email==='string'?req.body.email:'');
+  const user=db.prepare('SELECT id FROM users WHERE email=? AND active=1').get(normalizedEmail) as {id:number}|undefined;
+  if(user){
+    db.prepare('UPDATE account_tokens SET used_at=? WHERE user_id=? AND type=? AND used_at IS NULL').run(new Date().toISOString(),user.id,'password-reset');
+    const token=randomBytes(32).toString('hex');
+    const tokenHash=createHash('sha256').update(token).digest('hex');
+    const now=new Date();
+    db.prepare('INSERT INTO account_tokens(user_id,type,token_hash,expires_at,created_at) VALUES(?,?,?,?,?)')
+      .run(user.id,'password-reset',tokenHash,new Date(now.getTime()+30*60*1000).toISOString(),now.toISOString());
+    if(process.env.NODE_ENV!=='production')return res.json({status:'If an account exists, a reset token has been issued.',resetToken:token});
+  }
+  res.json({status:'If an account exists, a reset token has been issued.'});
+});
+app.post('/api/auth/reset',(req,res)=>{
+  const {token,password}=req.body as {token?:string,password?:string};
+  if(!token||!isStrongPassword(password??''))return res.status(400).json({error:'A valid reset token and strong password are required'});
+  const tokenHash=createHash('sha256').update(token).digest('hex');
+  const record=db.prepare("SELECT id,user_id,expires_at FROM account_tokens WHERE type='password-reset' AND token_hash=? AND used_at IS NULL").get(tokenHash) as {id:number,user_id:number,expires_at:string}|undefined;
+  if(!record||new Date(record.expires_at).getTime()<Date.now())return res.status(400).json({error:'Reset token is invalid or expired'});
+  db.transaction(()=>{
+    db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(bcrypt.hashSync(password!,12),record.user_id);
+    db.prepare('UPDATE account_tokens SET used_at=? WHERE id=?').run(new Date().toISOString(),record.id);
+  })();
+  res.json({status:'Password reset successfully'});
+});
+const auth=(req:Request,res:Response,next:NextFunction)=>{const token=req.headers.authorization?.replace(/^Bearer\s+/i,'')??cookieToken(req);if(!token)return res.status(401).json({error:'Sign in required'});try{const claims=jwt.verify(token,secret) as User;const user=db.prepare('SELECT id,name,email,role FROM users WHERE id=? AND active=1').get(claims.id) as User|undefined;if(!user)return res.status(401).json({error:'Account is unavailable. Sign in again.'});req.user=user;next();}catch{return res.status(401).json({error:'Session expired. Sign in again.'});}};
+app.post('/api/auth/verify/request',auth,(req,res)=>{
+  db.prepare('UPDATE account_tokens SET used_at=? WHERE user_id=? AND type=? AND used_at IS NULL').run(new Date().toISOString(),req.user!.id,'email-verification');
+  const token=randomBytes(32).toString('hex');
+  const now=new Date();
+  db.prepare('INSERT INTO account_tokens(user_id,type,token_hash,expires_at,created_at) VALUES(?,?,?,?,?)')
+    .run(req.user!.id,'email-verification',createHash('sha256').update(token).digest('hex'),new Date(now.getTime()+24*60*60*1000).toISOString(),now.toISOString());
+  const response:Record<string,string>={status:'Verification token issued'};
+  if(process.env.NODE_ENV!=='production')response.verificationToken=token;
+  res.json(response);
+});
+app.post('/api/auth/verify',(req,res)=>{
+  const {token}=req.body as {token?:string};
+  if(!token)return res.status(400).json({error:'Verification token is required'});
+  const record=db.prepare("SELECT id,user_id,expires_at FROM account_tokens WHERE type='email-verification' AND token_hash=? AND used_at IS NULL").get(createHash('sha256').update(token).digest('hex')) as {id:number,user_id:number,expires_at:string}|undefined;
+  if(!record||new Date(record.expires_at).getTime()<Date.now())return res.status(400).json({error:'Verification token is invalid or expired'});
+  db.transaction(()=>{db.prepare('UPDATE users SET email_verified=1 WHERE id=?').run(record.user_id);db.prepare('UPDATE account_tokens SET used_at=? WHERE id=?').run(new Date().toISOString(),record.id);})();
+  res.json({status:'Email verified'});
+});
+app.post('/api/auth/logout',(_req,res)=>res.clearCookie(sessionCookie,{httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',path:'/'}).json({status:'signed out'}));
+app.get('/api/auth/me',auth,(req,res)=>res.json({user:req.user}));
+const permissionFor=(role:Role,action:PermissionAction)=>{if(role==='administrator')return true;const saved=db.prepare('SELECT value FROM app_settings WHERE key=?').get('rolePermissions') as {value:string}|undefined;let configured: RolePermissions = settingDefaults.rolePermissions as RolePermissions;if(saved){try{configured=JSON.parse(saved.value) as RolePermissions;}catch{configured=settingDefaults.rolePermissions as RolePermissions;}}return configured[role]?.[action]===true;};
+const roleCheck=(action:PermissionAction)=>(req:Request,res:Response,next:NextFunction)=>req.user&&permissionFor(req.user.role,action)?next():res.status(403).json({error:'Your role does not have permission for this action'});
+app.get('/api/account',auth,(req,res)=>{const user=db.prepare('SELECT id,name,email,role FROM users WHERE id=?').get(req.user!.id);const preferences=db.prepare('SELECT email_notifications AS emailNotifications,in_app_notifications AS inAppNotifications FROM user_preferences WHERE user_id=?').get(req.user!.id)??{emailNotifications:1,inAppNotifications:1};res.json({user,preferences});});
+app.patch('/api/account',auth,(req,res)=>{const {name}=req.body as {name?:string};if(!name?.trim()||name.trim().length>100)return res.status(400).json({error:'Name is required and must be 100 characters or fewer'});db.prepare('UPDATE users SET name=? WHERE id=?').run(name.trim(),req.user!.id);res.json({user:db.prepare('SELECT id,name,email,role FROM users WHERE id=?').get(req.user!.id)});});
+app.put('/api/account/password',auth,(req,res)=>{const {currentPassword,newPassword}=req.body as {currentPassword?:string,newPassword?:string};const row=db.prepare('SELECT password_hash AS passwordHash FROM users WHERE id=?').get(req.user!.id) as {passwordHash:string}|undefined;if(!row||!currentPassword||!bcrypt.compareSync(currentPassword,row.passwordHash))return res.status(401).json({error:'Current password is incorrect'});if(!newPassword||!isStrongPassword(newPassword))return res.status(400).json({error:'Use at least 12 characters with upper and lower case letters and a number'});db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(bcrypt.hashSync(newPassword,12),req.user!.id);res.json({status:'password updated'});});
+app.put('/api/account/preferences',auth,(req,res)=>{const {emailNotifications,inAppNotifications}=req.body as {emailNotifications?:boolean,inAppNotifications?:boolean};if(typeof emailNotifications!=='boolean'||typeof inAppNotifications!=='boolean')return res.status(400).json({error:'Both notification preferences must be boolean values'});db.prepare('INSERT INTO user_preferences(user_id,email_notifications,in_app_notifications) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET email_notifications=excluded.email_notifications,in_app_notifications=excluded.in_app_notifications').run(req.user!.id,emailNotifications?1:0,inAppNotifications?1:0);res.json({emailNotifications,inAppNotifications});});
+app.get('/api/notifications',auth,(req,res)=>{
+  res.json(db.prepare('SELECT id,title,message,incident_id AS incidentId,read_at AS readAt,created_at AS createdAt FROM notifications WHERE user_id=? ORDER BY created_at DESC').all(req.user!.id));
+});
+app.patch('/api/notifications/:id/read',auth,(req,res)=>{
+  const id=Number(req.params.id);
+  if(!Number.isInteger(id))return res.status(400).json({error:'Invalid notification id'});
+  const result=db.prepare('UPDATE notifications SET read_at=COALESCE(read_at,?) WHERE id=? AND user_id=?').run(new Date().toISOString(),id,req.user!.id);
+  if(result.changes===0)return res.status(404).json({error:'Notification not found'});
+  res.json(db.prepare('SELECT id,title,message,incident_id AS incidentId,read_at AS readAt,created_at AS createdAt FROM notifications WHERE id=?').get(id));
+});
+app.post('/api/notifications/read-all',auth,(req,res)=>{
+  const now=new Date().toISOString();
+  db.prepare('UPDATE notifications SET read_at=COALESCE(read_at,?) WHERE user_id=?').run(now,req.user!.id);
+  res.json({status:'all notifications read'});
+});
+app.get('/api/reports/summary',auth,roleCheck('read'),(req,res)=>{
+  const rows=listIncidents.all() as Incident[];
+  const visible=req.user?.role==='customer'?rows.filter(row=>row.reportedBy===req.user!.id):rows;
+  const summary={
+    total:visible.length,
+    open:visible.filter(row=>row.status==='Open').length,
+    inProgress:visible.filter(row=>row.status==='In progress').length,
+    resolved:visible.filter(row=>row.status==='Resolved').length,
+    highPriority:visible.filter(row=>row.priority==='High').length,
+    withCoordinates:visible.filter(row=>row.latitude!==undefined&&row.longitude!==undefined).length,
+  };
+  res.json(summary);
+});
+app.get('/api/reports/incidents.csv',auth,roleCheck('read'),(req,res)=>{
+  let rows=listIncidents.all() as Incident[];
+  if(req.user?.role==='customer')rows=rows.filter(row=>row.reportedBy===req.user!.id);
+  const escape=(value:unknown)=>`"${String(value??'').replace(/"/g,'""')}"`;
+  const header=['Reference','Type','Location','Status','Priority','Submitted','Assigned Team','Latitude','Longitude'];
+  const data=rows.map(row=>[row.id,row.type,row.location,row.status,row.priority,row.submitted,row.assignedTeam,row.latitude,row.longitude].map(escape).join(','));
+  res.type('text/csv').set('Content-Disposition','attachment; filename="majitrack-incidents.csv"').send([header.map(escape).join(','),...data].join('\n'));
+});
+app.get('/api/settings',auth,(req,res)=>{const rows=db.prepare('SELECT key,value FROM app_settings').all() as Array<{key:string,value:string}>;const settings=Object.fromEntries(rows.map(row=>[row.key,JSON.parse(row.value)]));res.json({settings,isAdministrator:req.user?.role==='administrator'});});
+app.put('/api/settings/organization',auth,(req,res)=>{if(req.user?.role!=='administrator')return res.status(403).json({error:'Administrator access required'});const {name,serviceArea,contactEmail,supportPhone,timezone}=req.body as Record<string,string>;if(!name?.trim()||!serviceArea?.trim())return res.status(400).json({error:'Organization name and service area are required'});if(name.trim().length>150||serviceArea.trim().length>150||contactEmail?.trim().length>254||supportPhone?.trim().length>30||timezone?.trim().length>100)return res.status(400).json({error:'One or more organization fields are too long'});if(contactEmail?.trim()&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail.trim()))return res.status(400).json({error:'Enter a valid contact email'});const organization={name:name.trim(),serviceArea:serviceArea.trim(),contactEmail:contactEmail?.trim()??'',supportPhone:supportPhone?.trim()??'',timezone:timezone?.trim()||'Africa/Nairobi'};db.prepare('INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').run('organization',JSON.stringify(organization),new Date().toISOString());res.json(organization);});
+app.put('/api/settings/role-permissions',auth,(req,res)=>{if(req.user?.role!=='administrator')return res.status(403).json({error:'Administrator access required'});const permissions=req.body as Record<string,Record<string,boolean>>;const roles=Object.keys(settingDefaults.rolePermissions);const actions=['read','create','update','assign'];if(!permissions||roles.some(role=>!permissions[role]||actions.some(action=>typeof permissions[role][action]!=='boolean')))return res.status(400).json({error:'Provide permissions for each supported staff role and action'});if(permissions.administrator)return res.status(400).json({error:'Administrator permissions are always enabled'});db.prepare('INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').run('rolePermissions',JSON.stringify(permissions),new Date().toISOString());res.json(permissions);});
+app.get('/api/admin/users',auth,(req,res)=>{
+  if(req.user?.role!=='administrator')return res.status(403).json({error:'Administrator access required'});
+  res.json(db.prepare('SELECT id,name,email,role,active FROM users ORDER BY name COLLATE NOCASE').all());
+});
+app.post('/api/admin/users',auth,(req,res)=>{
+  if(req.user?.role!=='administrator')return res.status(403).json({error:'Administrator access required'});
+  const {name,email,password,role}=req.body as {name?:string,email?:string,password?:string,role?:Role};
+  const staffRoles: Role[]=['executive','regional_manager','technical_officer','field_technician','customer_service'];
+  if(!name?.trim()||!email?.trim()||!password||!staffRoles.includes(role as Role))return res.status(400).json({error:'Name, email, role and a temporary password are required'});
+  const normalizedEmail=normalizeEmail(email);
+  if(name.trim().length>100||!isValidEmail(normalizedEmail)||!isStrongPassword(password))return res.status(400).json({error:'Enter a valid name, email and strong temporary password'});
+  try{
+    const result=db.prepare('INSERT INTO users(name,email,password_hash,role,active) VALUES(?,?,?,?,1)').run(name.trim(),normalizedEmail,bcrypt.hashSync(password,12),role);
+    db.prepare('INSERT INTO user_preferences(user_id) VALUES(?)').run(Number(result.lastInsertRowid));
+    res.status(201).json(db.prepare('SELECT id,name,email,role,active FROM users WHERE id=?').get(Number(result.lastInsertRowid)));
+  }catch(error){
+    if(error instanceof Error&&error.message.includes('UNIQUE'))return res.status(409).json({error:'A user with this email already exists'});
+    res.status(500).json({error:'Could not create staff account'});
+  }
+});
+app.patch('/api/admin/users/:id',auth,(req,res)=>{
+  if(req.user?.role!=='administrator')return res.status(403).json({error:'Administrator access required'});
+  const id=Number(req.params.id);
+  if(!Number.isInteger(id)||id<=0)return res.status(400).json({error:'Invalid user id'});
+  const existing=db.prepare('SELECT id,name,email,role,active FROM users WHERE id=?').get(id);
+  if(!existing)return res.status(404).json({error:'User not found'});
+  if(id===req.user!.id)return res.status(400).json({error:'Administrators cannot deactivate or change their own role through this endpoint'});
+  const {name,role,active,password}=req.body as {name?:string,role?:Role,active?:boolean,password?:string};
+  const staffRoles: Role[]=['executive','regional_manager','technical_officer','field_technician','customer_service','customer','administrator'];
+  if(name!==undefined&&(typeof name!=='string'||!name.trim()||name.trim().length>100))return res.status(400).json({error:'Name must contain 1 to 100 characters'});
+  if(role!==undefined&&!staffRoles.includes(role))return res.status(400).json({error:'Invalid role'});
+  if(active!==undefined&&typeof active!=='boolean')return res.status(400).json({error:'Active must be boolean'});
+  if(password!==undefined&&!isStrongPassword(password))return res.status(400).json({error:'Enter a strong password of at least 12 characters'});
+  db.transaction(()=>{
+    if(name!==undefined)db.prepare('UPDATE users SET name=? WHERE id=?').run(name.trim(),id);
+    if(role!==undefined)db.prepare('UPDATE users SET role=? WHERE id=?').run(role,id);
+    if(active!==undefined)db.prepare('UPDATE users SET active=? WHERE id=?').run(active?1:0,id);
+    if(password!==undefined)db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(bcrypt.hashSync(password,12),id);
+  })();
+  res.json(db.prepare('SELECT id,name,email,role,active FROM users WHERE id=?').get(id));
+});
+app.get('/api/incidents',auth,roleCheck('read'),(req,res)=>{let rows=listIncidents.all() as Incident[];if(req.user?.role==='customer')rows=rows.filter(i=>i.reportedBy===req.user?.id);const limit=Math.min(Math.max(Number(req.query.limit)||500,1),1000);const page=Math.max(Number(req.query.page)||1,1);const offset=(page-1)*limit;res.set('X-Total-Count',String(rows.length));res.set('X-Page',String(page));res.set('X-Page-Size',String(limit));res.json(rows.slice(offset,offset+limit));});
 app.get('/api/incidents/:id',auth,(req,res)=>{const item=getIncident.get(req.params.id) as Incident|undefined;if(!item)return res.status(404).json({error:'Incident not found'});if(req.user?.role==='customer'&&item.reportedBy!==req.user.id)return res.status(404).json({error:'Incident not found'});res.json(item);});
-app.post('/api/incidents',auth,roleCheck('create'),(req,res)=>{const {type,location,details,contact}=req.body as Partial<Incident>;if(!type?.trim()||!location?.trim()||!details?.trim()||!contact?.trim())return res.status(400).json({error:'Type, location, details and contact are required'});const next=db.prepare("SELECT COALESCE(MAX(CAST(substr(id,-5) AS INTEGER)),0)+1 AS n FROM incidents").get() as {n:number};const id=`MT-${new Date().getFullYear()}-${String(next.n).padStart(5,'0')}`;const created:Incident={id,type:type.trim(),location:location.trim(),details:details.trim(),contact:contact.trim(),status:'Open',priority:type==='Pipe burst'?'High':'Medium',submitted:new Date().toISOString(),assignedTeam:'Unassigned',reportedBy:req.user!.id};db.prepare('INSERT INTO incidents VALUES(?,?,?,?,?,?,?,?,?,?)').run(created.id,created.type,created.location,created.details,created.contact,created.status,created.priority,created.submitted,created.assignedTeam,created.reportedBy);audit.run(id,req.user!.id,'Incident reported',created.submitted);res.status(201).json(created);});
-app.patch('/api/incidents/:id',auth,roleCheck('update'),(req,res)=>{const item=getIncident.get(req.params.id) as Incident|undefined;if(!item)return res.status(404).json({error:'Incident not found'});const {status,assignedTeam}=req.body as Partial<Incident>;if(status&&!['Open','In progress','Resolved'].includes(status))return res.status(400).json({error:'Invalid status'});if(assignedTeam&&!allowed.assign.includes(req.user!.role))return res.status(403).json({error:'Your role cannot assign teams'});db.prepare('UPDATE incidents SET status=COALESCE(?,status), assigned_team=COALESCE(?,assigned_team) WHERE id=?').run(status??null,assignedTeam?.trim()||null,item.id);audit.run(item.id,req.user!.id,status?`Status changed to ${status}`:`Assigned to ${assignedTeam}`,new Date().toISOString());res.json(getIncident.get(item.id));});
+app.post('/api/incidents',auth,roleCheck('create'),(req,res)=>{
+  const {type,location,details,contact,latitude,longitude}=req.body as Partial<Incident>;
+  if(!type?.trim()||!location?.trim()||!details?.trim()||!contact?.trim())return res.status(400).json({error:'Type, location, details and contact are required'});
+  if((latitude!==undefined&&(!Number.isFinite(latitude)||latitude<-90||latitude>90))||(longitude!==undefined&&(!Number.isFinite(longitude)||longitude<-180||longitude>180)))return res.status(400).json({error:'Invalid coordinates'});
+  if(type.trim().length>80||location.trim().length>200||details.trim().length>2000||contact.trim().length>254)return res.status(400).json({error:'One or more incident fields are too long'});
+  const createIncident=db.transaction(()=>{
+    const year=new Date().getUTCFullYear();
+    db.prepare('INSERT INTO incident_sequences(year,next_number) VALUES(?,1) ON CONFLICT(year) DO UPDATE SET next_number=next_number+1').run(year);
+    const sequence=db.prepare('SELECT next_number AS number FROM incident_sequences WHERE year=?').get(year) as {number:number};
+    const number=sequence.number;
+    const id=`MT-${year}-${String(number).padStart(5,'0')}`;
+    const created:Incident={id,type:type.trim(),location:location.trim(),details:details.trim(),contact:contact.trim(),status:'Open',priority:type.trim()==='Pipe burst'?'High':'Medium',submitted:new Date().toISOString(),assignedTeam:'Unassigned',reportedBy:req.user!.id,latitude,longitude};
+    db.prepare('INSERT INTO incidents VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(created.id,created.type,created.location,created.details,created.contact,created.status,created.priority,created.submitted,created.assignedTeam,created.reportedBy,latitude??null,longitude??null);
+    audit.run(id,req.user!.id,'Incident reported',created.submitted);
+    db.prepare('INSERT INTO notifications(user_id,title,message,incident_id,created_at) VALUES(?,?,?,?,?)')
+      .run(req.user!.id,`Incident ${id} submitted`,`Your report for ${created.location} has been received.`,id,created.submitted);
+    return created;
+  });
+  res.status(201).json(createIncident());
+});
+app.patch('/api/incidents/:id',auth,roleCheck('update'),(req,res)=>{
+  const item=getIncident.get(req.params.id) as Incident|undefined;
+  if(!item)return res.status(404).json({error:'Incident not found'});
+  const {status,assignedTeam,latitude,longitude}=req.body as Partial<Incident>;
+  const hasStatus=typeof status==='string';
+  const hasAssignment=typeof assignedTeam==='string';
+  const hasCoordinates=latitude!==undefined||longitude!==undefined;
+  if(!hasStatus&&!hasAssignment&&!hasCoordinates)return res.status(400).json({error:'Provide a status, assigned team or coordinates'});
+  if(hasStatus&&!['Open','In progress','Resolved'].includes(status))return res.status(400).json({error:'Invalid status'});
+  if(hasAssignment&&!assignedTeam?.trim())return res.status(400).json({error:'Assigned team is required'});
+  if(hasAssignment&&!permissionFor(req.user!.role,'assign'))return res.status(403).json({error:'Your role cannot assign teams'});
+  if(hasCoordinates&&((latitude!==undefined&&(!Number.isFinite(latitude)||latitude<-90||latitude>90))||(longitude!==undefined&&(!Number.isFinite(longitude)||longitude<-180||longitude>180))))return res.status(400).json({error:'Invalid coordinates'});
+  const now=new Date().toISOString();
+  const patchIncident=db.transaction(()=>{
+    if(hasStatus)db.prepare('UPDATE incidents SET status=? WHERE id=?').run(status,item.id);
+    if(hasAssignment)db.prepare('UPDATE incidents SET assigned_team=? WHERE id=?').run(assignedTeam.trim(),item.id);
+    if(latitude!==undefined)db.prepare('UPDATE incidents SET latitude=? WHERE id=?').run(latitude,item.id);
+    if(longitude!==undefined)db.prepare('UPDATE incidents SET longitude=? WHERE id=?').run(longitude,item.id);
+    if(hasStatus)audit.run(item.id,req.user!.id,`Status changed to ${status}`,now);
+    if(hasAssignment)audit.run(item.id,req.user!.id,`Assigned to ${assignedTeam!.trim()}`,now);
+  });
+  patchIncident();
+  if(hasStatus){
+    db.prepare('INSERT INTO notifications(user_id,title,message,incident_id,created_at) VALUES(?,?,?,?,?)')
+      .run(item.reportedBy,`Incident ${item.id} updated`,`The status changed to ${status}.`,item.id,now);
+  }
+  res.json(getIncident.get(item.id));
+});
 app.get('/api/incidents/:id/activity',auth,(req,res)=>{const item=getIncident.get(req.params.id) as Incident|undefined;if(!item||(req.user?.role==='customer'&&item.reportedBy!==req.user.id))return res.status(404).json({error:'Incident not found'});res.json(db.prepare('SELECT action,created_at AS createdAt FROM activity WHERE incident_id=? ORDER BY id DESC').all(item.id));});
-app.listen(port,()=>console.log(`Majitrack API listening on port ${port} (${process.env.NODE_ENV??'development'})`));
+app.get('/api/telemetry',auth,roleCheck('read'),(req,res)=>{
+  const limit=Math.min(Math.max(Number(req.query.limit)||100,1),500);
+  res.json(db.prepare('SELECT id,site_name AS siteName,sensor_id AS sensorId,metric,value,unit,status,recorded_at AS recordedAt FROM telemetry_readings ORDER BY recorded_at DESC LIMIT ?').all(limit));
+});
+app.post('/api/telemetry',auth,roleCheck('update'),(req,res)=>{
+  const {siteName,sensorId,metric,value,unit,status,recordedAt}=req.body as {siteName?:string,sensorId?:string,metric?:string,value?:number,unit?:string,status?:string,recordedAt?:string};
+  if(!siteName?.trim()||!sensorId?.trim()||!metric?.trim()||typeof value!=='number'||!Number.isFinite(value)||!unit?.trim())return res.status(400).json({error:'Site, sensor, metric, value and unit are required'});
+  if(!['Normal','Warning','Critical'].includes(status??'Normal'))return res.status(400).json({error:'Invalid telemetry status'});
+  const time=recordedAt?.trim()||new Date().toISOString();
+  if(Number.isNaN(Date.parse(time)))return res.status(400).json({error:'Invalid recorded time'});
+  const result=db.prepare('INSERT INTO telemetry_readings(site_name,sensor_id,metric,value,unit,status,recorded_at) VALUES(?,?,?,?,?,?,?)')
+    .run(siteName.trim(),sensorId.trim(),metric.trim(),value,unit.trim(),status??'Normal',new Date(time).toISOString());
+  res.status(201).json(db.prepare('SELECT id,site_name AS siteName,sensor_id AS sensorId,metric,value,unit,status,recorded_at AS recordedAt FROM telemetry_readings WHERE id=?').get(Number(result.lastInsertRowid)));
+});
+app.get('/api/work-orders',auth,(_req,res)=>{
+  res.json(db.prepare(`SELECT w.id,w.incident_id AS incidentId,w.title,w.description,w.assigned_to AS assignedTo,
+    u.name AS assignee,w.status,w.priority,w.due_at AS dueAt,w.created_at AS createdAt,w.updated_at AS updatedAt
+    FROM work_orders w LEFT JOIN users u ON u.id=w.assigned_to ORDER BY w.updated_at DESC`).all());
+});
+app.post('/api/work-orders',auth,roleCheck('assign'),(req,res)=>{
+  const {incidentId,title,description,assignedTo,priority,dueAt}=req.body as {incidentId?:string,title?:string,description?:string,assignedTo?:number,priority?:string,dueAt?:string};
+  if(!title?.trim()||!description?.trim())return res.status(400).json({error:'Title and description are required'});
+  if(title.trim().length>150||description.trim().length>2000)return res.status(400).json({error:'Title or description is too long'});
+  if(incidentId&&!getIncident.get(incidentId))return res.status(400).json({error:'Incident not found'});
+  if(priority&&!['High','Medium','Low'].includes(priority))return res.status(400).json({error:'Invalid priority'});
+  if(assignedTo!==undefined){const assignee=db.prepare('SELECT id FROM users WHERE id=? AND active=1').get(assignedTo);if(!assignee)return res.status(400).json({error:'Assigned user not found'});}
+  const now=new Date().toISOString();
+  const year=new Date().getUTCFullYear();
+  const row=db.prepare("SELECT COALESCE(MAX(CAST(substr(id,-5) AS INTEGER)),0)+1 AS number FROM work_orders WHERE substr(id,4,4)=?").get(String(year)) as {number:number};
+  const id=`WO-${year}-${String(row.number).padStart(5,'0')}`;
+  db.prepare('INSERT INTO work_orders(id,incident_id,title,description,assigned_to,status,priority,due_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
+    .run(id,incidentId?.trim()||null,title.trim(),description.trim(),assignedTo??null,'Open',priority??'Medium',dueAt?.trim()||null,now,now);
+  audit.run(incidentId?.trim()||id,req.user!.id,`Work order ${id} created`,now);
+  res.status(201).json(db.prepare(`SELECT w.id,w.incident_id AS incidentId,w.title,w.description,w.assigned_to AS assignedTo,u.name AS assignee,w.status,w.priority,w.due_at AS dueAt,w.created_at AS createdAt,w.updated_at AS updatedAt FROM work_orders w LEFT JOIN users u ON u.id=w.assigned_to WHERE w.id=?`).get(id));
+});
+app.patch('/api/work-orders/:id',auth,roleCheck('update'),(req,res)=>{
+  const id=req.params.id;
+  const existing=db.prepare('SELECT * FROM work_orders WHERE id=?').get(id);
+  if(!existing)return res.status(404).json({error:'Work order not found'});
+  const {status,assignedTo,priority,dueAt}=req.body as {status?:string,assignedTo?:number|null,priority?:string,dueAt?:string|null};
+  if(status!==undefined&&!['Open','In progress','Resolved','Cancelled'].includes(status))return res.status(400).json({error:'Invalid work-order status'});
+  if(priority!==undefined&&!['High','Medium','Low'].includes(priority))return res.status(400).json({error:'Invalid priority'});
+  if(status===undefined&&assignedTo===undefined&&priority===undefined&&dueAt===undefined)return res.status(400).json({error:'Provide a field to update'});
+  if(assignedTo!==undefined&&assignedTo!==null){const assignee=db.prepare('SELECT id FROM users WHERE id=? AND active=1').get(assignedTo);if(!assignee)return res.status(400).json({error:'Assigned user not found'});}
+  const now=new Date().toISOString();
+  db.transaction(()=>{
+    if(status!==undefined)db.prepare('UPDATE work_orders SET status=?,updated_at=? WHERE id=?').run(status,now,id);
+    if(assignedTo!==undefined)db.prepare('UPDATE work_orders SET assigned_to=?,updated_at=? WHERE id=?').run(assignedTo,now,id);
+    if(priority!==undefined)db.prepare('UPDATE work_orders SET priority=?,updated_at=? WHERE id=?').run(priority,now,id);
+    if(dueAt!==undefined)db.prepare('UPDATE work_orders SET due_at=?,updated_at=? WHERE id=?').run(dueAt?.trim()||null,now,id);
+  })();
+  res.json(db.prepare(`SELECT w.id,w.incident_id AS incidentId,w.title,w.description,w.assigned_to AS assignedTo,u.name AS assignee,w.status,w.priority,w.due_at AS dueAt,w.created_at AS createdAt,w.updated_at AS updatedAt FROM work_orders w LEFT JOIN users u ON u.id=w.assigned_to WHERE w.id=?`).get(id));
+});
+app.use((_req,res)=>res.status(404).json({error:'API route not found'}));
+app.use((error: unknown,_req:Request,res:Response,_next:NextFunction)=>{
+  const message=error instanceof Error?error.message:'Unexpected API error';
+  console.error(message);
+  res.status(500).json({error: process.env.NODE_ENV==='production'?'Unexpected API error':message});
+});
+export { app };
+if(process.env.NODE_ENV!=='test')app.listen(port,()=>console.log(`Majitrack API listening on port ${port} (${process.env.NODE_ENV??'development'})`));

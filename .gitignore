@@ -14,5 +14,8 @@ backend/data/*.sqlite
 backend/data/*.sqlite-shm
 backend/data/*.sqlite-wal
 
+# Runtime SQLite databases and WAL files
+/data/
+
 # TypeScript build cache
 *.tsbuildinfo

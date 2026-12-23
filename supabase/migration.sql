@@ -1,0 +1,139 @@
+create type public.app_role as enum (
+  'administrator','executive','regional_manager','engineer','technical_officer',
+  'field_technician','customer_service','customer'
+);
+
+create table public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  name text not null,
+  email text not null unique,
+  role public.app_role not null default 'customer',
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+alter table public.profiles enable row level security;
+
+create table public.incidents (
+  id text primary key,
+  customer_id uuid not null references public.profiles(id),
+  category text not null,
+  location text not null,
+  latitude double precision,
+  longitude double precision,
+  details text not null,
+  contact text not null,
+  status text not null default 'Open',
+  priority text not null default 'Medium',
+  assigned_team text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.incidents enable row level security;
+
+create table public.incident_attachments (
+  id uuid primary key default gen_random_uuid(),
+  incident_id text not null references public.incidents(id) on delete cascade,
+  storage_path text not null,
+  file_name text not null,
+  created_at timestamptz not null default now()
+);
+
+alter table public.incident_attachments enable row level security;
+
+create table public.work_orders (
+  id text primary key,
+  incident_id text references public.incidents(id),
+  title text not null,
+  description text not null,
+  assigned_to uuid references public.profiles(id),
+  status text not null default 'Open',
+  priority text not null default 'Medium',
+  due_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.work_orders enable row level security;
+
+create table public.field_inspections (
+  id uuid primary key default gen_random_uuid(),
+  work_order_id text not null references public.work_orders(id) on delete cascade,
+  technician_id uuid not null references public.profiles(id),
+  findings text,
+  repair_notes text,
+  status text not null,
+  captured_at timestamptz not null default now()
+);
+
+alter table public.field_inspections enable row level security;
+
+create table public.notifications (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  incident_id text references public.incidents(id),
+  title text not null,
+  message text not null,
+  read_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+alter table public.notifications enable row level security;
+
+create table public.audit_logs (
+  id uuid primary key default gen_random_uuid(),
+  actor_id uuid references public.profiles(id),
+  action text not null,
+  entity_type text not null,
+  entity_id text,
+  created_at timestamptz not null default now()
+);
+
+alter table public.audit_logs enable row level security;
+
+create or replace function public.is_staff()
+returns boolean language sql stable security definer as $$
+  select exists (
+    select 1 from public.profiles
+    where id = auth.uid() and role <> 'customer' and active
+  );
+$$;
+
+create policy "profiles_read_own" on public.profiles
+for select using (id = auth.uid() or public.is_staff());
+
+create policy "profiles_update_own" on public.profiles
+for update using (id = auth.uid()) with check (id = auth.uid());
+
+create policy "customers_read_own_incidents" on public.incidents
+for select using (customer_id = auth.uid());
+
+create policy "customers_create_incidents" on public.incidents
+for insert with check (customer_id = auth.uid());
+
+create policy "staff_manage_incidents" on public.incidents
+for all using (public.is_staff()) with check (public.is_staff());
+
+create policy "customer_attachment_owner" on public.incident_attachments
+for all using (
+  exists (select 1 from public.incidents i where i.id = incident_id and i.customer_id = auth.uid())
+) with check (
+  exists (select 1 from public.incidents i where i.id = incident_id and i.customer_id = auth.uid())
+);
+
+create policy "staff_manage_attachments" on public.incident_attachments
+for all using (public.is_staff()) with check (public.is_staff());
+
+create policy "staff_manage_work_orders" on public.work_orders
+for all using (public.is_staff()) with check (public.is_staff());
+
+create policy "technician_manage_assigned_inspections" on public.field_inspections
+for all using (technician_id = auth.uid() or public.is_staff())
+with check (technician_id = auth.uid() or public.is_staff());
+
+create policy "notifications_owner" on public.notifications
+for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+create policy "audit_staff_read" on public.audit_logs
+for select using (public.is_staff());
