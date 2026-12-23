@@ -48,6 +48,9 @@ function App() {
   const [mapSearch,setMapSearch]=useState('');
   const [customerAfterLogin,setCustomerAfterLogin]=useState<Page|null>(null);
   const [pendingSyncCount,setPendingSyncCount]=useState(0);
+  const [temporaryPassword,setTemporaryPassword]=useState('');
+  const [replacementPassword,setReplacementPassword]=useState('');
+  const [passwordChangeError,setPasswordChangeError]=useState('');
 
   useEffect(()=>{
     if(!isStaffPath(location.pathname)||!('serviceWorker' in navigator))return;
@@ -91,6 +94,11 @@ function App() {
       const body=await response.json() as {user:AccountUser};
       setAuthUser(body.user);
       setRole(body.user.role);
+      if(isStaffPath(location.pathname)&&body.user.mustChangePassword){
+        history.replaceState({},'', '/staff/change-password');
+        setAuthChecked(true);
+        return;
+      }
       if(isStaffPath(location.pathname)&&body.user.role==='customer'){
         history.replaceState({},'', '/staff/login');
         setPage('Login');
@@ -157,6 +165,11 @@ function App() {
         setMessage('Staff accounts only.');
         return;
       }
+      if(user.mustChangePassword){
+        history.replaceState({},'', '/staff/change-password');
+        setPage('Dashboard');
+        return;
+      }
       const staffTarget=staffRoute(rolePages[user.role][0]);
       history.replaceState({},'',staffTarget);
       setPage(rolePages[user.role][0]);
@@ -171,6 +184,21 @@ function App() {
     setPage(next);
   };
   const signOut=async()=>{try{await api('/api/auth/logout',{method:'POST'})}finally{setAuthUser(null);setIncidents([]);const staff=isStaffPath(location.pathname);history.replaceState({},'',staff?'/staff/login':'/customer/login');setPage('Login')}};
+  const changeTemporaryPassword=async(event:FormEvent)=>{
+    event.preventDefault();
+    setPasswordChangeError('');
+    try{
+      const response=await api('/api/account/password',{method:'PUT',body:JSON.stringify({currentPassword:temporaryPassword,newPassword:replacementPassword})});
+      const body=await response.json() as {status?:string;error?:string;user?:AccountUser};
+      if(!response.ok||!body.user)throw new Error(body.error??'Could not change password');
+      setAuthUser(body.user);
+      setTemporaryPassword('');
+      setReplacementPassword('');
+      const staffTarget=staffRoute(rolePages[body.user.role][0]);
+      history.replaceState({},'',staffTarget);
+      setPage(rolePages[body.user.role][0]);
+    }catch(error){setPasswordChangeError(error instanceof Error?error.message:'Could not change password')}
+  };
   const update=async(id:string,patch:Partial<Incident>)=>{try{const response=await api(`/api/incidents/${encodeURIComponent(id)}`,{method:'PATCH',body:JSON.stringify(patch)});const body=await response.json() as Incident|{error:string};if(!response.ok||!('id'in body))throw new Error('error'in body?body.error:'Update failed');setIncidents(rows=>rows.map(row=>row.id===id?body:row))}catch(error){setMessage(error instanceof Error?error.message:'Could not save update')}};
   const openHistory=async(id:string)=>{try{const response=await api(`/api/incidents/${encodeURIComponent(id)}/activity`);if(!response.ok)throw new Error('Could not load incident history');setActivityItems(await response.json() as ActivityItem[]);setHistoryFor(id)}catch(error){setMessage(error instanceof Error?error.message:'Could not load incident history')}};
   const createReport=async(event:FormEvent)=>{event.preventDefault();if(step<3){setStep(step+1);return}try{const payload={type:issueType,...report,latitude:report.latitude?Number(report.latitude):undefined,longitude:report.longitude?Number(report.longitude):undefined};const response=await api('/api/incidents',{method:'POST',body:JSON.stringify(payload)});const body=await response.json() as Incident|{error:string};if(!response.ok||!('id'in body))throw new Error('error'in body?body.error:'Report failed');setMessage(`Report ${body.id} was submitted.`);setIncidents(rows=>[body,...rows]);setIssueType('');setReport({location:'',details:'',contact:'',latitude:'',longitude:''});setStep(1)}catch(error){setMessage(error instanceof Error?error.message:'Could not submit report')}};
@@ -187,6 +215,9 @@ function App() {
       return <Auth mode="Login" audience="staff" onSuccess={onAuthenticated} onMode={()=>{}} onLanding={()=>go('Landing')}/>;
     }
     return <Auth mode={page==='Register'?'Register':'Login'} onSuccess={onAuthenticated} onMode={(mode)=>{history.pushState({},'',mode==='Register'?'/customer/register':'/customer/login');setPage(mode)}} onLanding={()=>go('Landing')}/>;
+  }
+  if(authUser.mustChangePassword&&isStaffPath(location.pathname)){
+    return <main className="auth-page"><section className="auth-card"><p className="eyebrow">FIRST-TIME SECURITY SETUP</p><h1>Change your temporary password</h1><p className="auth-intro">Before accessing the staff application, enter the temporary password provided by your administrator and choose a new strong password.</p><form className="auth-form" onSubmit={changeTemporaryPassword}><label>Temporary password<input type="password" required autoComplete="current-password" value={temporaryPassword} onChange={e=>setTemporaryPassword(e.target.value)}/></label><label>New password<input type="password" required minLength={12} autoComplete="new-password" value={replacementPassword} onChange={e=>setReplacementPassword(e.target.value)}/><small>Use at least 12 characters with upper and lower case letters and a number.</small></label>{passwordChangeError&&<p className="auth-error" role="alert">{passwordChangeError}</p>}<button className="primary auth-submit">Change password and continue</button></form></section></main>;
   }
   const title=page==='Dashboard'?`${roleNames[role]} overview`:page;
   const resolved=incidents.filter(i=>i.status==='Resolved').length,active=incidents.filter(i=>i.status==='In progress').length,open=incidents.filter(i=>i.status==='Open').length,high=incidents.filter(i=>i.priority==='High').length;

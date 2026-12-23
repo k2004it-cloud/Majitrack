@@ -9,6 +9,7 @@ create table public.profiles (
   email text not null unique,
   role public.app_role not null default 'customer',
   active boolean not null default true,
+  temp_password boolean not null default false,
   created_at timestamptz not null default now()
 );
 

@@ -5,7 +5,7 @@ import { apiRequest } from './api';
 type Role = AccountUser['role'];
 type Organization = { name: string; serviceArea: string; contactEmail: string; supportPhone: string; timezone: string };
 type Permissions = Record<string, Record<string, boolean>>;
-type StaffAccount = { id: number; name: string; email: string; role: Role; active: boolean };
+type StaffAccount = { id: number; name: string; email: string; role: Role; active: boolean; tempPassword?: boolean };
 const staffRoles: Array<[Role, string]> = [
   ['executive', 'Executive'], ['regional_manager', 'Regional manager'], ['technical_officer', 'Technical officer'],
   ['field_technician', 'Field technician'], ['customer_service', 'Customer service'], ['customer', 'Customer'],
@@ -129,7 +129,7 @@ export default function Settings({ user, onUserChange }: { user: AccountUser; on
         <button className="primary">Create staff account</button>
         <div className="settings-table-wrap">
           <table className="settings-permissions"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th></tr></thead><tbody>
-            {staff.map(account=><tr key={account.id}><td>{account.name}</td><td>{account.email}</td><td><select aria-label={`Role for ${account.name}`} value={account.role} onChange={event=>void updateStaff(account.id,{role:event.target.value as Role})}>{user.role==='super_administrator'&&<><option value="super_administrator">Super administrator</option><option value="administrator">Administrator</option></>}<option value="customer">Customer</option>{staffRoles.map(([role,label])=><option key={role} value={role}>{label}</option>)}</select></td><td><label className="settings-check"><input type="checkbox" checked={account.active} onChange={event=>void updateStaff(account.id,{active:event.target.checked})}/> Active</label></td></tr>)}
+            {staff.map(account=><tr key={account.id}><td>{account.name}</td><td>{account.email}</td><td><select aria-label={`Role for ${account.name}`} value={account.role} onChange={event=>void updateStaff(account.id,{role:event.target.value as Role})}>{user.role==='super_administrator'&&<><option value="super_administrator">Super administrator</option><option value="administrator">Administrator</option></>}<option value="customer">Customer</option>{staffRoles.map(([role,label])=><option key={role} value={role}>{label}</option>)}</select></td><td><label className="settings-check"><input type="checkbox" checked={account.active} onChange={event=>void updateStaff(account.id,{active:event.target.checked})}/> Active</label>{account.tempPassword&&<small> Temporary password pending</small>}</td></tr>)}
           </tbody></table>
         </div>
       </form>
