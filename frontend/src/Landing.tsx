@@ -9,10 +9,7 @@ export default function Landing({ staffSignIn, reportIssue, customerPortal }: {
   return (
     <div className="public-app">
       <header className="public-app-header">
-        <button className="public-app-brand" onClick={() => window.scrollTo({ top: 0 })}>
-          <span><Droplet /></span>
-          <b>Maji<span>Track</span></b>
-        </button>
+        <button className="public-app-brand" onClick={() => window.scrollTo({ top: 0 })}><img src="/majitrack-logo.webp" alt="MajiTrack" /></button>
         <nav className="public-customer-nav" aria-label="Customer services">
           <button className="active">Customer portal</button>
           <button onClick={reportIssue}>Report an issue</button>

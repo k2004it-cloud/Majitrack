@@ -1,5 +1,4 @@
 import { FormEvent, useState } from 'react';
-import { Droplet } from 'lucide-react';
 import { apiRequest } from './api';
 
 export type AccountUser = { id: number; name: string; email: string; role: 'super_administrator' | 'administrator' | 'executive' | 'regional_manager' | 'technical_officer' | 'field_technician' | 'customer_service' | 'customer'; mustChangePassword?: boolean };
@@ -78,7 +77,7 @@ export default function Auth({ mode, onSuccess, onMode, onLanding, audience='cus
 
   return <main className="auth-page">
     <section className="auth-card">
-      <button className="auth-brand" onClick={onLanding} aria-label="Open MajiTrack public site"><span><Droplet/></span><b>Maji<span>Track</span></b></button>
+      <button className="auth-brand" onClick={onLanding} aria-label="Open MajiTrack public site"><img src="/majitrack-logo.webp" alt="MajiTrack" /></button>
       <p className="eyebrow">{audience==='staff'?'STAFF APPLICATION':'MAJI TRACK ACCOUNT'}</p>
       <h1>{forgot?'Recover your password':audience==='staff'?'Sign in to MajiTrack Staff':register?'Create your customer account':'Sign in to MajiTrack'}</h1>
       <p className="auth-intro">{forgot?'Enter your email to issue a password reset in development.':audience==='staff'?'Access the role-assigned operations workspace.':register?'Register to report water service issues and follow updates.':'Access your customer services.'}</p>

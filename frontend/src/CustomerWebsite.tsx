@@ -19,7 +19,7 @@ export default function CustomerWebsite({ reportIssue, trackIssue }: {
 
   return <div className="customer-site">
     <header className="customer-site-header">
-      <button className="customer-brand" onClick={()=>go('Home')}><span><Droplet/></span><b>Maji<span>Track</span></b></button>
+      <button className="customer-brand" onClick={()=>go('Home')}><img src="/majitrack-logo.webp" alt="MajiTrack" /></button>
       <nav aria-label="Public website navigation">
         {(['Home','About','Water services','Announcements','Maintenance','Customer services','FAQs','Contact'] as Section[]).map(item=><button className={section===item?'active':''} key={item} onClick={()=>go(item)}>{item}</button>)}
       </nav>
@@ -34,7 +34,7 @@ export default function CustomerWebsite({ reportIssue, trackIssue }: {
             <p>Report water issues, follow your requests and receive service updates from MajiTrack.</p>
             <div className="hero-actions"><button className="primary" onClick={reportIssue}>Report an issue</button><button className="customer-outline" onClick={trackIssue}>Track your report</button></div>
           </div>
-          <div className="customer-hero-art" aria-label="MajiTrack customer services"><span><Droplet/></span><b>Customer service</b><small>Report. Track. Resolve.</small></div>
+          <div className="customer-hero-art" aria-label="MajiTrack customer services"><img src="/majitrack-emblem.png" alt="" /><b>Customer service</b><small>Report. Track. Resolve.</small></div>
         </section>
         <section className="customer-section"><div className="customer-section-heading"><div><p className="eyebrow">CUSTOMER SERVICES</p><h2>What would you like to do?</h2></div></div><div className="customer-card-grid">{cards.map(([title,body,action,Icon])=><article className="customer-card" key={title}><span><Icon/></span><h3>{title}</h3><p>{body}</p><button className="text-button" onClick={action}>Open service</button></article>)}</div></section>
       </>}
