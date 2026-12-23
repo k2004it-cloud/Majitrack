@@ -2,7 +2,7 @@ import { FormEvent, useState } from 'react';
 import { Droplet } from 'lucide-react';
 import { apiRequest } from './api';
 
-export type AccountUser = { id: number; name: string; email: string; role: 'administrator' | 'executive' | 'regional_manager' | 'technical_officer' | 'field_technician' | 'customer_service' | 'customer' };
+export type AccountUser = { id: number; name: string; email: string; role: 'super_administrator' | 'administrator' | 'executive' | 'regional_manager' | 'technical_officer' | 'field_technician' | 'customer_service' | 'customer' };
 
 export default function Auth({ mode, onSuccess, onMode, onLanding, audience='customer' }: {
   mode: 'Login' | 'Register';

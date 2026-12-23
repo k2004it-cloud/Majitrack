@@ -1,5 +1,5 @@
 create type public.app_role as enum (
-  'administrator','executive','regional_manager','engineer','technical_officer',
+  'super_administrator','administrator','executive','regional_manager','engineer','technical_officer',
   'field_technician','customer_service','customer'
 );
 

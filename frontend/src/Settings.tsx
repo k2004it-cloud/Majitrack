@@ -36,7 +36,7 @@ export default function Settings({ user, onUserChange }: { user: AccountUser; on
     void Promise.all([
       request<{ user: AccountUser; preferences: { emailNotifications: boolean; inAppNotifications: boolean } }>('/api/account'),
       request<{ settings: { organization: Organization; rolePermissions: Permissions } }>('/api/settings'),
-      user.role==='administrator'
+      (user.role==='administrator'||user.role==='super_administrator')
         ? request<StaffAccount[]>('/api/admin/users')
         : Promise.resolve([] as StaffAccount[]),
     ]).then(([account, result, staffAccounts]) => {
@@ -110,7 +110,7 @@ export default function Settings({ user, onUserChange }: { user: AccountUser; on
       <label className="settings-check"><input type="checkbox" checked={inAppNotifications} onChange={event=>setInAppNotifications(event.target.checked)}/> In-app notifications</label>
       <button className="primary">Save notification settings</button>
     </form>
-    {user.role==='administrator'&&<>
+    {(user.role==='administrator'||user.role==='super_administrator')&&<>
       <form className="panel settings-card" onSubmit={saveOrganization}>
         <div><h2>Organization</h2><p>Configure the organization details displayed across the operations workspace.</p></div>
         <label>Organization name<input required value={organization.name} onChange={event=>setOrganization({...organization,name:event.target.value})}/></label>
@@ -125,16 +125,16 @@ export default function Settings({ user, onUserChange }: { user: AccountUser; on
         <label>Full name<input required maxLength={100} value={staffForm.name} onChange={event=>setStaffForm({...staffForm,name:event.target.value})}/></label>
         <label>Email address<input required type="email" value={staffForm.email} onChange={event=>setStaffForm({...staffForm,email:event.target.value})}/></label>
         <label>Temporary password<input required type="password" minLength={12} value={staffForm.password} onChange={event=>setStaffForm({...staffForm,password:event.target.value})}/></label>
-        <label>Role<select value={staffForm.role} onChange={event=>setStaffForm({...staffForm,role:event.target.value as Role})}><option value="executive">Executive</option><option value="regional_manager">Regional manager</option><option value="technical_officer">Technical officer</option><option value="field_technician">Field technician</option><option value="customer_service">Customer service</option></select></label>
+        <label>Role<select value={staffForm.role} onChange={event=>setStaffForm({...staffForm,role:event.target.value as Role})}>{user.role==='super_administrator'&&<><option value="super_administrator">Super administrator</option><option value="administrator">Administrator</option></>}<option value="executive">Executive</option><option value="regional_manager">Regional manager</option><option value="technical_officer">Technical officer</option><option value="field_technician">Field technician</option><option value="customer_service">Customer service</option></select></label>
         <button className="primary">Create staff account</button>
         <div className="settings-table-wrap">
           <table className="settings-permissions"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th></tr></thead><tbody>
-            {staff.map(account=><tr key={account.id}><td>{account.name}</td><td>{account.email}</td><td><select aria-label={`Role for ${account.name}`} value={account.role} onChange={event=>void updateStaff(account.id,{role:event.target.value as Role})}><option value="administrator">Administrator</option>{staffRoles.map(([role,label])=><option key={role} value={role}>{label}</option>)}</select></td><td><label className="settings-check"><input type="checkbox" checked={account.active} onChange={event=>void updateStaff(account.id,{active:event.target.checked})}/> Active</label></td></tr>)}
+            {staff.map(account=><tr key={account.id}><td>{account.name}</td><td>{account.email}</td><td><select aria-label={`Role for ${account.name}`} value={account.role} onChange={event=>void updateStaff(account.id,{role:event.target.value as Role})}>{user.role==='super_administrator'&&<><option value="super_administrator">Super administrator</option><option value="administrator">Administrator</option></>}<option value="customer">Customer</option>{staffRoles.map(([role,label])=><option key={role} value={role}>{label}</option>)}</select></td><td><label className="settings-check"><input type="checkbox" checked={account.active} onChange={event=>void updateStaff(account.id,{active:event.target.checked})}/> Active</label></td></tr>)}
           </tbody></table>
         </div>
       </form>
       <form className="panel settings-card" onSubmit={savePermissions}>
-        <div><h2>Team roles and permissions</h2><p>Staff accounts are provisioned by your administrator outside MajiTrack. Configure what each role can do here.</p></div>
+        <div><h2>Team roles and permissions</h2><p>{user.role==='super_administrator'?'Super administrators can provision administrators and all staff roles.':'Configure operational staff role permissions.'}</p></div>
         <div className="settings-table-wrap"><table className="settings-permissions"><thead><tr><th>Role</th>{actions.map(([key,label])=><th key={key}>{label}</th>)}</tr></thead><tbody>{staffRoles.filter(([role])=>role!=='customer').map(([role,label])=><tr key={role}><th>{label}</th>{actions.map(([action])=><td key={action}><input type="checkbox" aria-label={`${label}: ${action}`} checked={permissions[role]?.[action]===true} onChange={event=>setPermissions({...permissions,[role]:{...permissions[role],[action]:event.target.checked}})}/></td>)}</tr>)}</tbody></table></div>
         <button className="primary">Save role permissions</button>
       </form>

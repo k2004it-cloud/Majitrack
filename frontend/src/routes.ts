@@ -4,6 +4,7 @@ export type Role = AccountUser['role'];
 export type Page = 'Landing' | 'Login' | 'Register' | 'Dashboard' | 'Executive View' | 'Water Monitoring' | 'GIS Map' | 'Incidents' | 'Work Orders' | 'Field Operations' | 'Customers' | 'Reports' | 'Analytics' | 'Notifications' | 'Settings' | 'Customer Portal' | 'Report an Issue' | 'Field Officer';
 
 export const rolePages: Record<Role, Page[]> = {
+  super_administrator: ['Dashboard','Executive View','Water Monitoring','GIS Map','Incidents','Work Orders','Field Operations','Customers','Reports','Analytics','Notifications','Settings'],
   administrator: ['Dashboard','Executive View','Water Monitoring','GIS Map','Incidents','Work Orders','Field Operations','Customers','Reports','Analytics','Notifications','Settings'],
   executive: ['Dashboard','Executive View','GIS Map','Incidents','Reports','Analytics','Notifications'],
   regional_manager: ['Dashboard','GIS Map','Incidents','Work Orders','Field Operations','Customers','Reports','Analytics','Notifications'],

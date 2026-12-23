@@ -10,7 +10,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import helmet from 'helmet';
 import { isStrongPassword, isValidEmail, normalizeEmail } from './validation.js';
 
-type Role = 'administrator' | 'executive' | 'regional_manager' | 'technical_officer' | 'field_technician' | 'customer_service' | 'customer';
+type Role = 'super_administrator' | 'administrator' | 'executive' | 'regional_manager' | 'technical_officer' | 'field_technician' | 'customer_service' | 'customer';
 type User = { id: number; name: string; email: string; role: Role };
 type Incident = { id: string; type: string; location: string; details: string; contact: string; status: 'Open' | 'In progress' | 'Resolved'; priority: 'High' | 'Medium' | 'Low'; submitted: string; assignedTeam: string; reportedBy: number; latitude?: number; longitude?: number };
 type PermissionAction = 'read' | 'create' | 'update' | 'assign';
@@ -61,6 +61,14 @@ if (bootstrapEmail && bootstrapPassword) {
     ON CONFLICT(email) DO UPDATE SET name=excluded.name,password_hash=excluded.password_hash,role='administrator',active=1 WHERE users.active=0`)
     .run(bootstrapName, bootstrapEmail, bcrypt.hashSync(bootstrapPassword, 12));
 }
+const superEmail = process.env.BOOTSTRAP_SUPER_ADMIN_EMAIL?.trim().toLowerCase();
+const superPassword = process.env.BOOTSTRAP_SUPER_ADMIN_PASSWORD;
+const superName = process.env.BOOTSTRAP_SUPER_ADMIN_NAME?.trim() || 'MajiTrack Super Administrator';
+if (superEmail && superPassword) {
+  db.prepare(`INSERT INTO users(name,email,password_hash,role,active) VALUES(?,?,?,'super_administrator',1)
+    ON CONFLICT(email) DO UPDATE SET name=excluded.name,password_hash=excluded.password_hash,role='super_administrator',active=1`)
+    .run(superName, superEmail, bcrypt.hashSync(superPassword, 12));
+}
 const settingDefaults = {
   organization: { name: 'MajiTrack', serviceArea: 'Nairobi County', contactEmail: '', supportPhone: '', timezone: 'Africa/Nairobi' },
   rolePermissions: {
@@ -77,7 +85,7 @@ for (const [key, value] of Object.entries(settingDefaults)) saveDefaultSetting.r
 const listIncidents = db.prepare('SELECT i.id,i.type,i.location,i.details,i.status,i.priority,i.submitted,i.assigned_team AS assignedTeam,i.reported_by AS reportedBy,i.latitude,i.longitude FROM incidents i ORDER BY submitted DESC');
 const getIncident = db.prepare('SELECT i.id,i.type,i.location,i.details,i.status,i.priority,i.submitted,i.assigned_team AS assignedTeam,i.reported_by AS reportedBy,i.latitude,i.longitude FROM incidents i WHERE id=?');
 const audit = db.prepare('INSERT INTO activity(incident_id,actor_id,action,created_at) VALUES(?,?,?,?)');
-const allowed: Record<string,Role[]> = { read: ['administrator','executive','regional_manager','technical_officer','field_technician','customer_service','customer'], update: ['administrator','regional_manager','technical_officer','field_technician','customer_service'], assign: ['administrator','regional_manager','technical_officer'], create: ['administrator','customer_service','customer'] };
+const allowed: Record<string,Role[]> = { read: ['super_administrator','administrator','executive','regional_manager','technical_officer','field_technician','customer_service','customer'], update: ['super_administrator','administrator','regional_manager','technical_officer','field_technician','customer_service'], assign: ['super_administrator','administrator','regional_manager','technical_officer'], create: ['super_administrator','administrator','customer_service','customer'] };
 const allowedOrigins = (process.env.FRONTEND_ORIGIN ?? '').split(',').map(origin => origin.trim()).filter(Boolean);
 app.use(helmet({crossOriginResourcePolicy:{policy:'cross-origin'}}));
 app.use(cors({
@@ -164,7 +172,7 @@ app.post('/api/auth/verify',(req,res)=>{
 });
 app.post('/api/auth/logout',(_req,res)=>res.clearCookie(sessionCookie,{httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',path:'/'}).json({status:'signed out'}));
 app.get('/api/auth/me',auth,(req,res)=>res.json({user:req.user}));
-const permissionFor=(role:Role,action:PermissionAction)=>{if(role==='administrator')return true;const saved=db.prepare('SELECT value FROM app_settings WHERE key=?').get('rolePermissions') as {value:string}|undefined;let configured: RolePermissions = settingDefaults.rolePermissions as RolePermissions;if(saved){try{configured=JSON.parse(saved.value) as RolePermissions;}catch{configured=settingDefaults.rolePermissions as RolePermissions;}}return configured[role]?.[action]===true;};
+const permissionFor=(role:Role,action:PermissionAction)=>{if(role==='super_administrator'||role==='administrator')return true;const saved=db.prepare('SELECT value FROM app_settings WHERE key=?').get('rolePermissions') as {value:string}|undefined;let configured: RolePermissions = settingDefaults.rolePermissions as RolePermissions;if(saved){try{configured=JSON.parse(saved.value) as RolePermissions;}catch{configured=settingDefaults.rolePermissions as RolePermissions;}}return configured[role]?.[action]===true;};
 const roleCheck=(action:PermissionAction)=>(req:Request,res:Response,next:NextFunction)=>req.user&&permissionFor(req.user.role,action)?next():res.status(403).json({error:'Your role does not have permission for this action'});
 app.get('/api/account',auth,(req,res)=>{const user=db.prepare('SELECT id,name,email,role FROM users WHERE id=?').get(req.user!.id);const preferences=db.prepare('SELECT email_notifications AS emailNotifications,in_app_notifications AS inAppNotifications FROM user_preferences WHERE user_id=?').get(req.user!.id)??{emailNotifications:1,inAppNotifications:1};res.json({user,preferences});});
 app.patch('/api/account',auth,(req,res)=>{const {name}=req.body as {name?:string};if(!name?.trim()||name.trim().length>100)return res.status(400).json({error:'Name is required and must be 100 characters or fewer'});db.prepare('UPDATE users SET name=? WHERE id=?').run(name.trim(),req.user!.id);res.json({user:db.prepare('SELECT id,name,email,role FROM users WHERE id=?').get(req.user!.id)});});
@@ -206,18 +214,19 @@ app.get('/api/reports/incidents.csv',auth,roleCheck('read'),(req,res)=>{
   const data=rows.map(row=>[row.id,row.type,row.location,row.status,row.priority,row.submitted,row.assignedTeam,row.latitude,row.longitude].map(escape).join(','));
   res.type('text/csv').set('Content-Disposition','attachment; filename="majitrack-incidents.csv"').send([header.map(escape).join(','),...data].join('\n'));
 });
-app.get('/api/settings',auth,(req,res)=>{const rows=db.prepare('SELECT key,value FROM app_settings').all() as Array<{key:string,value:string}>;const settings=Object.fromEntries(rows.map(row=>[row.key,JSON.parse(row.value)]));res.json({settings,isAdministrator:req.user?.role==='administrator'});});
-app.put('/api/settings/organization',auth,(req,res)=>{if(req.user?.role!=='administrator')return res.status(403).json({error:'Administrator access required'});const {name,serviceArea,contactEmail,supportPhone,timezone}=req.body as Record<string,string>;if(!name?.trim()||!serviceArea?.trim())return res.status(400).json({error:'Organization name and service area are required'});if(name.trim().length>150||serviceArea.trim().length>150||contactEmail?.trim().length>254||supportPhone?.trim().length>30||timezone?.trim().length>100)return res.status(400).json({error:'One or more organization fields are too long'});if(contactEmail?.trim()&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail.trim()))return res.status(400).json({error:'Enter a valid contact email'});const organization={name:name.trim(),serviceArea:serviceArea.trim(),contactEmail:contactEmail?.trim()??'',supportPhone:supportPhone?.trim()??'',timezone:timezone?.trim()||'Africa/Nairobi'};db.prepare('INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').run('organization',JSON.stringify(organization),new Date().toISOString());res.json(organization);});
-app.put('/api/settings/role-permissions',auth,(req,res)=>{if(req.user?.role!=='administrator')return res.status(403).json({error:'Administrator access required'});const permissions=req.body as Record<string,Record<string,boolean>>;const roles=Object.keys(settingDefaults.rolePermissions);const actions=['read','create','update','assign'];if(!permissions||roles.some(role=>!permissions[role]||actions.some(action=>typeof permissions[role][action]!=='boolean')))return res.status(400).json({error:'Provide permissions for each supported staff role and action'});if(permissions.administrator)return res.status(400).json({error:'Administrator permissions are always enabled'});db.prepare('INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').run('rolePermissions',JSON.stringify(permissions),new Date().toISOString());res.json(permissions);});
+app.get('/api/settings',auth,(req,res)=>{const rows=db.prepare('SELECT key,value FROM app_settings').all() as Array<{key:string,value:string}>;const settings=Object.fromEntries(rows.map(row=>[row.key,JSON.parse(row.value)]));const privileged=req.user?.role==='administrator'||req.user?.role==='super_administrator';res.json({settings,isAdministrator:privileged,isSuperAdministrator:req.user?.role==='super_administrator'});});
+app.put('/api/settings/organization',auth,(req,res)=>{if(req.user?.role!=='administrator'&&req.user?.role!=='super_administrator')return res.status(403).json({error:'Administrator access required'});const {name,serviceArea,contactEmail,supportPhone,timezone}=req.body as Record<string,string>;if(!name?.trim()||!serviceArea?.trim())return res.status(400).json({error:'Organization name and service area are required'});if(name.trim().length>150||serviceArea.trim().length>150||contactEmail?.trim().length>254||supportPhone?.trim().length>30||timezone?.trim().length>100)return res.status(400).json({error:'One or more organization fields are too long'});if(contactEmail?.trim()&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail.trim()))return res.status(400).json({error:'Enter a valid contact email'});const organization={name:name.trim(),serviceArea:serviceArea.trim(),contactEmail:contactEmail?.trim()??'',supportPhone:supportPhone?.trim()??'',timezone:timezone?.trim()||'Africa/Nairobi'};db.prepare('INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').run('organization',JSON.stringify(organization),new Date().toISOString());res.json(organization);});
+app.put('/api/settings/role-permissions',auth,(req,res)=>{if(req.user?.role!=='administrator'&&req.user?.role!=='super_administrator')return res.status(403).json({error:'Administrator access required'});const permissions=req.body as Record<string,Record<string,boolean>>;const roles=Object.keys(settingDefaults.rolePermissions);const actions=['read','create','update','assign'];if(!permissions||roles.some(role=>!permissions[role]||actions.some(action=>typeof permissions[role][action]!=='boolean')))return res.status(400).json({error:'Provide permissions for each supported staff role and action'});if(permissions.administrator||permissions.super_administrator)return res.status(400).json({error:'Administrator permissions are always enabled'});db.prepare('INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').run('rolePermissions',JSON.stringify(permissions),new Date().toISOString());res.json(permissions);});
 app.get('/api/admin/users',auth,(req,res)=>{
-  if(req.user?.role!=='administrator')return res.status(403).json({error:'Administrator access required'});
+  if(req.user?.role!=='administrator'&&req.user?.role!=='super_administrator')return res.status(403).json({error:'Administrator access required'});
   res.json(db.prepare('SELECT id,name,email,role,active FROM users ORDER BY name COLLATE NOCASE').all());
 });
 app.post('/api/admin/users',auth,(req,res)=>{
-  if(req.user?.role!=='administrator')return res.status(403).json({error:'Administrator access required'});
+  if(req.user?.role!=='administrator'&&req.user?.role!=='super_administrator')return res.status(403).json({error:'Administrator access required'});
   const {name,email,password,role}=req.body as {name?:string,email?:string,password?:string,role?:Role};
-  const staffRoles: Role[]=['executive','regional_manager','technical_officer','field_technician','customer_service'];
-  if(!name?.trim()||!email?.trim()||!password||!staffRoles.includes(role as Role))return res.status(400).json({error:'Name, email, role and a temporary password are required'});
+  const operationalRoles: Role[]=['executive','regional_manager','technical_officer','field_technician','customer_service'];
+  const allowedRoles: Role[]=req.user?.role==='super_administrator'?['super_administrator','administrator',...operationalRoles]:operationalRoles;
+  if(!name?.trim()||!email?.trim()||!password||!allowedRoles.includes(role as Role))return res.status(400).json({error:'Name, email, role and a temporary password are required'});
   const normalizedEmail=normalizeEmail(email);
   if(name.trim().length>100||!isValidEmail(normalizedEmail)||!isStrongPassword(password))return res.status(400).json({error:'Enter a valid name, email and strong temporary password'});
   try{
@@ -230,16 +239,19 @@ app.post('/api/admin/users',auth,(req,res)=>{
   }
 });
 app.patch('/api/admin/users/:id',auth,(req,res)=>{
-  if(req.user?.role!=='administrator')return res.status(403).json({error:'Administrator access required'});
+  if(req.user?.role!=='administrator'&&req.user?.role!=='super_administrator')return res.status(403).json({error:'Administrator access required'});
   const id=Number(req.params.id);
   if(!Number.isInteger(id)||id<=0)return res.status(400).json({error:'Invalid user id'});
   const existing=db.prepare('SELECT id,name,email,role,active FROM users WHERE id=?').get(id);
   if(!existing)return res.status(404).json({error:'User not found'});
-  if(id===req.user!.id)return res.status(400).json({error:'Administrators cannot deactivate or change their own role through this endpoint'});
+  if(id===req.user!.id)return res.status(400).json({error:'Privileged users cannot deactivate or change their own role through this endpoint'});
   const {name,role,active,password}=req.body as {name?:string,role?:Role,active?:boolean,password?:string};
-  const staffRoles: Role[]=['executive','regional_manager','technical_officer','field_technician','customer_service','customer','administrator'];
+  const existingRecord=existing as {id:number,name:string,email:string,role:Role,active:number};
+  if(req.user?.role==='administrator'&&(existingRecord.role==='super_administrator'||existingRecord.role==='administrator'))return res.status(403).json({error:'Only a super administrator can manage privileged accounts'});
+  const operationalRoles: Role[]=['executive','regional_manager','technical_officer','field_technician','customer_service','customer','administrator'];
+  const allowedRoles: Role[]=req.user?.role==='super_administrator'?['super_administrator',...operationalRoles]:operationalRoles.filter(item=>item!=='administrator');
   if(name!==undefined&&(typeof name!=='string'||!name.trim()||name.trim().length>100))return res.status(400).json({error:'Name must contain 1 to 100 characters'});
-  if(role!==undefined&&!staffRoles.includes(role))return res.status(400).json({error:'Invalid role'});
+  if(role!==undefined&&!allowedRoles.includes(role))return res.status(400).json({error:'Invalid role'});
   if(active!==undefined&&typeof active!=='boolean')return res.status(400).json({error:'Active must be boolean'});
   if(password!==undefined&&!isStrongPassword(password))return res.status(400).json({error:'Enter a strong password of at least 12 characters'});
   db.transaction(()=>{

@@ -12,6 +12,11 @@ describe('workspace routes', () => {
     expect(rolePages.field_technician).toContain('Field Officer');
     expect(rolePages.field_technician).not.toContain('Settings');
   });
+  it('gives super administrators every administrator workspace page', () => {
+    expect(rolePages.super_administrator).toContain('Settings');
+    expect(rolePages.super_administrator).toContain('Incidents');
+    expect(rolePages.super_administrator).toContain('Analytics');
+  });
 
   it('creates application paths for pages', () => {
     expect(route('Executive View')).toBe('/app/executive-view');
