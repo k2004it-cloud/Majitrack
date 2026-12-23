@@ -102,6 +102,14 @@ returns boolean language sql stable security definer as $$
   );
 $$;
 
+create or replace function public.has_staff_role(roles public.app_role[])
+returns boolean language sql stable security definer as $$
+  select exists (
+    select 1 from public.profiles
+    where id = auth.uid() and active and role = any(roles)
+  );
+$$;
+
 create policy "profiles_read_own" on public.profiles
 for select using (id = auth.uid() or public.is_staff());
 
@@ -114,8 +122,51 @@ for select using (customer_id = auth.uid());
 create policy "customers_create_incidents" on public.incidents
 for insert with check (customer_id = auth.uid());
 
-create policy "staff_manage_incidents" on public.incidents
-for all using (public.is_staff()) with check (public.is_staff());
+create policy "staff_read_incidents" on public.incidents
+for select using (
+  public.has_staff_role(array[
+    'super_administrator','administrator','executive','regional_manager',
+    'engineer','technical_officer','customer_service'
+  ]::public.app_role[])
+  or (
+    public.has_staff_role(array['field_technician']::public.app_role[])
+    and exists (
+      select 1 from public.work_orders w
+      where w.incident_id = incidents.id and w.assigned_to = auth.uid()
+    )
+  )
+);
+
+create policy "staff_update_incidents" on public.incidents
+for update using (
+  public.has_staff_role(array[
+    'super_administrator','administrator','regional_manager',
+    'engineer','technical_officer','customer_service','field_technician'
+  ]::public.app_role[])
+) with check (
+  public.has_staff_role(array[
+    'super_administrator','administrator','regional_manager',
+    'engineer','technical_officer','customer_service'
+  ]::public.app_role[])
+  or (
+    public.has_staff_role(array['field_technician']::public.app_role[])
+    and exists (
+      select 1 from public.work_orders w
+      where w.incident_id = incidents.id and w.assigned_to = auth.uid()
+    )
+  )
+);
+
+create policy "staff_assign_incidents" on public.incidents
+for update using (
+  public.has_staff_role(array[
+    'super_administrator','administrator','regional_manager','engineer','technical_officer'
+  ]::public.app_role[])
+) with check (
+  public.has_staff_role(array[
+    'super_administrator','administrator','regional_manager','engineer','technical_officer'
+  ]::public.app_role[])
+);
 
 create policy "customer_attachment_owner" on public.incident_attachments
 for all using (
@@ -125,14 +176,74 @@ for all using (
 );
 
 create policy "staff_manage_attachments" on public.incident_attachments
-for all using (public.is_staff()) with check (public.is_staff());
+for all using (
+  public.has_staff_role(array[
+    'super_administrator','administrator','regional_manager','engineer','technical_officer','customer_service'
+  ]::public.app_role[])
+  or (
+    public.has_staff_role(array['field_technician']::public.app_role[])
+    and exists (
+      select 1 from public.incidents i
+      join public.work_orders w on w.incident_id=i.id
+      where i.id=incident_attachments.incident_id and w.assigned_to=auth.uid()
+    )
+  )
+) with check (
+  public.has_staff_role(array[
+    'super_administrator','administrator','regional_manager','engineer','technical_officer','customer_service'
+  ]::public.app_role[])
+  or (
+    public.has_staff_role(array['field_technician']::public.app_role[])
+    and exists (
+      select 1 from public.incidents i
+      join public.work_orders w on w.incident_id=i.id
+      where i.id=incident_attachments.incident_id and w.assigned_to=auth.uid()
+    )
+  )
+);
 
-create policy "staff_manage_work_orders" on public.work_orders
-for all using (public.is_staff()) with check (public.is_staff());
+create policy "staff_read_work_orders" on public.work_orders
+for select using (
+  public.has_staff_role(array[
+    'super_administrator','administrator','executive','regional_manager',
+    'engineer','technical_officer'
+  ]::public.app_role[])
+  or (public.has_staff_role(array['field_technician']::public.app_role[]) and assigned_to = auth.uid())
+);
+
+create policy "staff_create_work_orders" on public.work_orders
+for insert with check (
+  public.has_staff_role(array[
+    'super_administrator','administrator','regional_manager','engineer','technical_officer'
+  ]::public.app_role[])
+);
+
+create policy "staff_update_work_orders" on public.work_orders
+for update using (
+  public.has_staff_role(array[
+    'super_administrator','administrator','regional_manager','engineer','technical_officer'
+  ]::public.app_role[])
+  or (public.has_staff_role(array['field_technician']::public.app_role[]) and assigned_to = auth.uid())
+) with check (
+  public.has_staff_role(array[
+    'super_administrator','administrator','regional_manager','engineer','technical_officer'
+  ]::public.app_role[])
+  or (public.has_staff_role(array['field_technician']::public.app_role[]) and assigned_to = auth.uid())
+);
 
 create policy "technician_manage_assigned_inspections" on public.field_inspections
-for all using (technician_id = auth.uid() or public.is_staff())
-with check (technician_id = auth.uid() or public.is_staff());
+for all using (
+  technician_id = auth.uid()
+  or public.has_staff_role(array[
+    'super_administrator','administrator','regional_manager','engineer','technical_officer'
+  ]::public.app_role[])
+)
+with check (
+  technician_id = auth.uid()
+  or public.has_staff_role(array[
+    'super_administrator','administrator','regional_manager','engineer','technical_officer'
+  ]::public.app_role[])
+);
 
 create policy "notifications_owner" on public.notifications
 for all using (user_id = auth.uid()) with check (user_id = auth.uid());

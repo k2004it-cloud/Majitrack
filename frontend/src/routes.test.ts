@@ -17,6 +17,15 @@ describe('workspace routes', () => {
     expect(rolePages.super_administrator).toContain('Incidents');
     expect(rolePages.super_administrator).toContain('Analytics');
   });
+  it('does not give field technicians management-only pages', () => {
+    expect(rolePages.field_technician).not.toContain('Settings');
+    expect(rolePages.field_technician).not.toContain('Reports');
+    expect(rolePages.field_technician).toContain('Field Officer');
+  });
+  it('does not give customer service work-order management pages', () => {
+    expect(rolePages.customer_service).not.toContain('Work Orders');
+    expect(rolePages.customer_service).toContain('Incidents');
+  });
 
   it('creates application paths for pages', () => {
     expect(route('Executive View')).toBe('/app/executive-view');

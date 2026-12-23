@@ -98,6 +98,12 @@ const listIncidents = db.prepare('SELECT i.id,i.type,i.location,i.details,i.stat
 const getIncident = db.prepare('SELECT i.id,i.type,i.location,i.details,i.status,i.priority,i.submitted,i.assigned_team AS assignedTeam,i.reported_by AS reportedBy,i.latitude,i.longitude FROM incidents i WHERE id=?');
 const audit = db.prepare('INSERT INTO activity(incident_id,actor_id,action,created_at) VALUES(?,?,?,?)');
 const allowed: Record<string,Role[]> = { read: ['super_administrator','administrator','executive','regional_manager','technical_officer','field_technician','customer_service','customer'], update: ['super_administrator','administrator','regional_manager','technical_officer','field_technician','customer_service'], assign: ['super_administrator','administrator','regional_manager','technical_officer'], create: ['super_administrator','administrator','customer_service','customer'] };
+const staffActionMandate: Record<PermissionAction,Role[]> = {
+  read:['super_administrator','administrator','executive','regional_manager','technical_officer','field_technician','customer_service'],
+  create:['super_administrator','administrator','customer_service'],
+  update:['super_administrator','administrator','regional_manager','technical_officer','field_technician','customer_service'],
+  assign:['super_administrator','administrator','regional_manager','technical_officer'],
+};
 const allowedOrigins = (process.env.FRONTEND_ORIGIN ?? '').split(',').map(origin => origin.trim()).filter(Boolean);
 app.use(helmet({crossOriginResourcePolicy:{policy:'cross-origin'}}));
 app.use(cors({
@@ -215,7 +221,14 @@ app.post('/api/auth/verify',(req,res)=>{
 });
 app.post('/api/auth/logout',(_req,res)=>res.clearCookie(sessionCookie,{httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',path:'/'}).json({status:'signed out'}));
 app.get('/api/auth/me',auth,(req,res)=>res.json({user:req.user}));
-const permissionFor=(role:Role,action:PermissionAction)=>{if(role==='super_administrator'||role==='administrator')return true;const saved=db.prepare('SELECT value FROM app_settings WHERE key=?').get('rolePermissions') as {value:string}|undefined;let configured: RolePermissions = settingDefaults.rolePermissions as RolePermissions;if(saved){try{configured=JSON.parse(saved.value) as RolePermissions;}catch{configured=settingDefaults.rolePermissions as RolePermissions;}}return configured[role]?.[action]===true;};
+const permissionFor=(role:Role,action:PermissionAction)=>{
+  if(!staffActionMandate[action].includes(role))return false;
+  if(role==='super_administrator'||role==='administrator')return true;
+  const saved=db.prepare('SELECT value FROM app_settings WHERE key=?').get('rolePermissions') as {value:string}|undefined;
+  let configured: RolePermissions = settingDefaults.rolePermissions as RolePermissions;
+  if(saved){try{configured=JSON.parse(saved.value) as RolePermissions;}catch{configured=settingDefaults.rolePermissions as RolePermissions;}}
+  return configured[role]?.[action]===true;
+};
 const roleCheck=(action:PermissionAction)=>(req:Request,res:Response,next:NextFunction)=>req.user&&permissionFor(req.user.role,action)?next():res.status(403).json({error:'Your role does not have permission for this action'});
 app.get('/api/account',auth,(req,res)=>{const user=db.prepare('SELECT id,name,email,role FROM users WHERE id=?').get(req.user!.id);const preferences=db.prepare('SELECT email_notifications AS emailNotifications,in_app_notifications AS inAppNotifications FROM user_preferences WHERE user_id=?').get(req.user!.id)??{emailNotifications:1,inAppNotifications:1};res.json({user,preferences});});
 app.patch('/api/account',auth,(req,res)=>{const {name}=req.body as {name?:string};if(!name?.trim()||name.trim().length>100)return res.status(400).json({error:'Name is required and must be 100 characters or fewer'});db.prepare('UPDATE users SET name=? WHERE id=?').run(name.trim(),req.user!.id);res.json({user:db.prepare('SELECT id,name,email,role FROM users WHERE id=?').get(req.user!.id)});});
@@ -238,7 +251,11 @@ app.post('/api/notifications/read-all',auth,(req,res)=>{
 });
 app.get('/api/reports/summary',auth,roleCheck('read'),(req,res)=>{
   const rows=listIncidents.all() as Incident[];
-  const visible=req.user?.role==='customer'?rows.filter(row=>row.reportedBy===req.user!.id):rows;
+  let visible=req.user?.role==='customer'?rows.filter(row=>row.reportedBy===req.user!.id):rows;
+  if(req.user?.role==='field_technician'){
+    const assignedIds=new Set((db.prepare('SELECT incident_id AS incidentId FROM work_orders WHERE assigned_to=? AND incident_id IS NOT NULL').all(req.user.id) as Array<{incidentId:string}>).map(row=>row.incidentId));
+    visible=visible.filter(row=>assignedIds.has(row.id));
+  }
   const summary={
     total:visible.length,
     open:visible.filter(row=>row.status==='Open').length,
@@ -252,6 +269,10 @@ app.get('/api/reports/summary',auth,roleCheck('read'),(req,res)=>{
 app.get('/api/reports/incidents.csv',auth,roleCheck('read'),(req,res)=>{
   let rows=listIncidents.all() as Incident[];
   if(req.user?.role==='customer')rows=rows.filter(row=>row.reportedBy===req.user!.id);
+  if(req.user?.role==='field_technician'){
+    const assignedIds=new Set((db.prepare('SELECT incident_id AS incidentId FROM work_orders WHERE assigned_to=? AND incident_id IS NOT NULL').all(req.user.id) as Array<{incidentId:string}>).map(row=>row.incidentId));
+    rows=rows.filter(row=>assignedIds.has(row.id));
+  }
   const escape=(value:unknown)=>`"${String(value??'').replace(/"/g,'""')}"`;
   const header=['Reference','Type','Location','Status','Priority','Submitted','Assigned Team','Latitude','Longitude'];
   const data=rows.map(row=>[row.id,row.type,row.location,row.status,row.priority,row.submitted,row.assignedTeam,row.latitude,row.longitude].map(escape).join(','));
@@ -316,6 +337,7 @@ app.post('/api/admin/users/:id/reset-password',auth,(req,res)=>{
   if(!account)return res.status(404).json({error:'Staff account not found'});
   const temporaryPassword=`Temp-${randomBytes(6).toString('hex')}-A1`;
   db.prepare('UPDATE users SET password_hash=?,temp_password=1 WHERE id=?').run(bcrypt.hashSync(temporaryPassword,12),id);
+  db.prepare("UPDATE password_reset_requests SET status='Resolved',resolved_at=? WHERE user_id=? AND status='Pending'").run(new Date().toISOString(),id);
   res.json({status:'Temporary password reset',staffId:account.staffId,temporaryPassword,mustChangePassword:true});
 });
 app.post('/api/auth/staff/reset-request',(req,res)=>{
@@ -332,8 +354,26 @@ app.get('/api/admin/password-reset-requests',auth,(req,res)=>{
   res.json(db.prepare(`SELECT r.id,r.staff_id AS staffId,u.name,u.email,r.status,r.created_at AS createdAt,r.resolved_at AS resolvedAt
     FROM password_reset_requests r JOIN users u ON u.id=r.user_id ORDER BY r.created_at DESC`).all());
 });
-app.get('/api/incidents',auth,roleCheck('read'),(req,res)=>{let rows=listIncidents.all() as Incident[];if(req.user?.role==='customer')rows=rows.filter(i=>i.reportedBy===req.user?.id);const limit=Math.min(Math.max(Number(req.query.limit)||500,1),1000);const page=Math.max(Number(req.query.page)||1,1);const offset=(page-1)*limit;res.set('X-Total-Count',String(rows.length));res.set('X-Page',String(page));res.set('X-Page-Size',String(limit));res.json(rows.slice(offset,offset+limit));});
-app.get('/api/incidents/:id',auth,(req,res)=>{const item=getIncident.get(req.params.id) as Incident|undefined;if(!item)return res.status(404).json({error:'Incident not found'});if(req.user?.role==='customer'&&item.reportedBy!==req.user.id)return res.status(404).json({error:'Incident not found'});res.json(item);});
+app.get('/api/incidents',auth,roleCheck('read'),(req,res)=>{
+  let rows=listIncidents.all() as Incident[];
+  if(req.user?.role==='customer')rows=rows.filter(i=>i.reportedBy===req.user?.id);
+  if(req.user?.role==='field_technician'){
+    const assignedIds=new Set((db.prepare('SELECT incident_id AS incidentId FROM work_orders WHERE assigned_to=? AND incident_id IS NOT NULL').all(req.user!.id) as Array<{incidentId:string}>).map(row=>row.incidentId));
+    rows=rows.filter(row=>assignedIds.has(row.id));
+  }
+  const limit=Math.min(Math.max(Number(req.query.limit)||500,1),1000);const page=Math.max(Number(req.query.page)||1,1);const offset=(page-1)*limit;
+  res.set('X-Total-Count',String(rows.length));res.set('X-Page',String(page));res.set('X-Page-Size',String(limit));res.json(rows.slice(offset,offset+limit));
+});
+app.get('/api/incidents/:id',auth,(req,res)=>{
+  const item=getIncident.get(req.params.id) as Incident|undefined;
+  if(!item)return res.status(404).json({error:'Incident not found'});
+  if(req.user?.role==='customer'&&item.reportedBy!==req.user.id)return res.status(404).json({error:'Incident not found'});
+  if(req.user?.role==='field_technician'){
+    const assigned=db.prepare('SELECT id FROM work_orders WHERE incident_id=? AND assigned_to=?').get(item.id,req.user.id);
+    if(!assigned)return res.status(404).json({error:'Incident not found or not assigned to you'});
+  }
+  res.json(item);
+});
 app.post('/api/incidents',auth,roleCheck('create'),(req,res)=>{
   const {type,location,details,contact,latitude,longitude}=req.body as Partial<Incident>;
   if(!type?.trim()||!location?.trim()||!details?.trim()||!contact?.trim())return res.status(400).json({error:'Type, location, details and contact are required'});
@@ -358,6 +398,12 @@ app.patch('/api/incidents/:id',auth,roleCheck('update'),(req,res)=>{
   const item=getIncident.get(req.params.id) as Incident|undefined;
   if(!item)return res.status(404).json({error:'Incident not found'});
   const {status,assignedTeam,latitude,longitude}=req.body as Partial<Incident>;
+  if(req.user?.role==='field_technician'){
+    const assigned=db.prepare('SELECT id FROM work_orders WHERE incident_id=? AND assigned_to=?').get(item.id,req.user.id);
+    if(!assigned)return res.status(403).json({error:'This incident is not assigned to you'});
+  }
+  if(req.user?.role==='customer_service'&&assignedTeam!==undefined)return res.status(403).json({error:'Customer service cannot assign response teams'});
+  if(req.user?.role==='field_technician'&&assignedTeam!==undefined)return res.status(403).json({error:'Field technicians cannot assign teams'});
   const hasStatus=typeof status==='string';
   const hasAssignment=typeof assignedTeam==='string';
   const hasCoordinates=latitude!==undefined||longitude!==undefined;
@@ -384,10 +430,12 @@ app.patch('/api/incidents/:id',auth,roleCheck('update'),(req,res)=>{
 });
 app.get('/api/incidents/:id/activity',auth,(req,res)=>{const item=getIncident.get(req.params.id) as Incident|undefined;if(!item||(req.user?.role==='customer'&&item.reportedBy!==req.user.id))return res.status(404).json({error:'Incident not found'});res.json(db.prepare('SELECT action,created_at AS createdAt FROM activity WHERE incident_id=? ORDER BY id DESC').all(item.id));});
 app.get('/api/telemetry',auth,roleCheck('read'),(req,res)=>{
+  if(!['super_administrator','administrator','executive','regional_manager','technical_officer'].includes(req.user!.role))return res.status(403).json({error:'Your role cannot access water telemetry'});
   const limit=Math.min(Math.max(Number(req.query.limit)||100,1),500);
   res.json(db.prepare('SELECT id,site_name AS siteName,sensor_id AS sensorId,metric,value,unit,status,recorded_at AS recordedAt FROM telemetry_readings ORDER BY recorded_at DESC LIMIT ?').all(limit));
 });
 app.post('/api/telemetry',auth,roleCheck('update'),(req,res)=>{
+  if(!['super_administrator','administrator','regional_manager','technical_officer'].includes(req.user!.role))return res.status(403).json({error:'Your role cannot submit water telemetry'});
   const {siteName,sensorId,metric,value,unit,status,recordedAt}=req.body as {siteName?:string,sensorId?:string,metric?:string,value?:number,unit?:string,status?:string,recordedAt?:string};
   if(!siteName?.trim()||!sensorId?.trim()||!metric?.trim()||typeof value!=='number'||!Number.isFinite(value)||!unit?.trim())return res.status(400).json({error:'Site, sensor, metric, value and unit are required'});
   if(!['Normal','Warning','Critical'].includes(status??'Normal'))return res.status(400).json({error:'Invalid telemetry status'});
@@ -397,7 +445,13 @@ app.post('/api/telemetry',auth,roleCheck('update'),(req,res)=>{
     .run(siteName.trim(),sensorId.trim(),metric.trim(),value,unit.trim(),status??'Normal',new Date(time).toISOString());
   res.status(201).json(db.prepare('SELECT id,site_name AS siteName,sensor_id AS sensorId,metric,value,unit,status,recorded_at AS recordedAt FROM telemetry_readings WHERE id=?').get(Number(result.lastInsertRowid)));
 });
-app.get('/api/work-orders',auth,(_req,res)=>{
+app.get('/api/work-orders',auth,roleCheck('read'),(req,res)=>{
+  if(req.user?.role==='customer'||req.user?.role==='customer_service')return res.status(403).json({error:'This role cannot access work orders'});
+  if(req.user?.role==='field_technician'){
+    return res.json(db.prepare(`SELECT w.id,w.incident_id AS incidentId,w.title,w.description,w.assigned_to AS assignedTo,
+      u.name AS assignee,w.status,w.priority,w.due_at AS dueAt,w.created_at AS createdAt,w.updated_at AS updatedAt
+      FROM work_orders w LEFT JOIN users u ON u.id=w.assigned_to WHERE w.assigned_to=? ORDER BY w.updated_at DESC`).all(req.user.id));
+  }
   res.json(db.prepare(`SELECT w.id,w.incident_id AS incidentId,w.title,w.description,w.assigned_to AS assignedTo,
     u.name AS assignee,w.status,w.priority,w.due_at AS dueAt,w.created_at AS createdAt,w.updated_at AS updatedAt
     FROM work_orders w LEFT JOIN users u ON u.id=w.assigned_to ORDER BY w.updated_at DESC`).all());
@@ -408,7 +462,7 @@ app.post('/api/work-orders',auth,roleCheck('assign'),(req,res)=>{
   if(title.trim().length>150||description.trim().length>2000)return res.status(400).json({error:'Title or description is too long'});
   if(incidentId&&!getIncident.get(incidentId))return res.status(400).json({error:'Incident not found'});
   if(priority&&!['High','Medium','Low'].includes(priority))return res.status(400).json({error:'Invalid priority'});
-  if(assignedTo!==undefined){const assignee=db.prepare('SELECT id FROM users WHERE id=? AND active=1').get(assignedTo);if(!assignee)return res.status(400).json({error:'Assigned user not found'});}
+  if(assignedTo!==undefined){const assignee=db.prepare("SELECT id FROM users WHERE id=? AND role!='customer' AND active=1").get(assignedTo);if(!assignee)return res.status(400).json({error:'Assigned staff account not found'});}
   const now=new Date().toISOString();
   const year=new Date().getUTCFullYear();
   const row=db.prepare("SELECT COALESCE(MAX(CAST(substr(id,-5) AS INTEGER)),0)+1 AS number FROM work_orders WHERE substr(id,4,4)=?").get(String(year)) as {number:number};
@@ -420,13 +474,19 @@ app.post('/api/work-orders',auth,roleCheck('assign'),(req,res)=>{
 });
 app.patch('/api/work-orders/:id',auth,roleCheck('update'),(req,res)=>{
   const id=req.params.id;
-  const existing=db.prepare('SELECT * FROM work_orders WHERE id=?').get(id);
+  const existing=db.prepare('SELECT * FROM work_orders WHERE id=?').get(id) as {assigned_to:number|null}|undefined;
   if(!existing)return res.status(404).json({error:'Work order not found'});
+  if(req.user?.role==='field_technician'&&existing.assigned_to!==req.user.id)return res.status(403).json({error:'This work order is not assigned to you'});
+  if(req.user?.role==='customer_service'||req.user?.role==='executive')return res.status(403).json({error:'Your role cannot update work orders'});
+  if(req.user?.role==='field_technician'){
+    const {status,assignedTo,priority,dueAt}=req.body as {status?:string,assignedTo?:number|null,priority?:string,dueAt?:string|null};
+    if(assignedTo!==undefined||priority!==undefined||dueAt!==undefined)return res.status(403).json({error:'Field technicians can only update work status'});
+  }
   const {status,assignedTo,priority,dueAt}=req.body as {status?:string,assignedTo?:number|null,priority?:string,dueAt?:string|null};
   if(status!==undefined&&!['Open','In progress','Resolved','Cancelled'].includes(status))return res.status(400).json({error:'Invalid work-order status'});
   if(priority!==undefined&&!['High','Medium','Low'].includes(priority))return res.status(400).json({error:'Invalid priority'});
   if(status===undefined&&assignedTo===undefined&&priority===undefined&&dueAt===undefined)return res.status(400).json({error:'Provide a field to update'});
-  if(assignedTo!==undefined&&assignedTo!==null){const assignee=db.prepare('SELECT id FROM users WHERE id=? AND active=1').get(assignedTo);if(!assignee)return res.status(400).json({error:'Assigned user not found'});}
+  if(assignedTo!==undefined&&assignedTo!==null){const assignee=db.prepare("SELECT id FROM users WHERE id=? AND role!='customer' AND active=1").get(assignedTo);if(!assignee)return res.status(400).json({error:'Assigned staff account not found'});}
   const now=new Date().toISOString();
   db.transaction(()=>{
     if(status!==undefined)db.prepare('UPDATE work_orders SET status=?,updated_at=? WHERE id=?').run(status,now,id);
