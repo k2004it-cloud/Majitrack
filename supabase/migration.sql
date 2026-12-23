@@ -71,6 +71,21 @@ create table public.field_inspections (
 
 alter table public.field_inspections enable row level security;
 
+create table public.published_updates (
+  id uuid primary key default gen_random_uuid(),
+  type text not null check (type in ('announcement','maintenance')),
+  title text not null,
+  message text not null,
+  service_area text not null default '',
+  starts_at timestamptz,
+  ends_at timestamptz,
+  published_at timestamptz not null default now(),
+  published_by uuid not null references public.profiles(id),
+  active boolean not null default true
+);
+
+alter table public.published_updates enable row level security;
+
 create table public.notifications (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references public.profiles(id) on delete cascade,
@@ -247,6 +262,24 @@ with check (
 
 create policy "notifications_owner" on public.notifications
 for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+create policy "public_read_published_updates" on public.published_updates
+for select using (
+  active
+  and (starts_at is null or starts_at <= now())
+  and (ends_at is null or ends_at >= now())
+);
+
+create policy "administrators_manage_published_updates" on public.published_updates
+for all using (
+  public.has_staff_role(array[
+    'super_administrator','administrator'
+  ]::public.app_role[])
+) with check (
+  public.has_staff_role(array[
+    'super_administrator','administrator'
+  ]::public.app_role[])
+);
 
 create policy "audit_staff_read" on public.audit_logs
 for select using (public.is_staff());

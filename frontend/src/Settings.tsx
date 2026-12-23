@@ -6,6 +6,7 @@ type Role = AccountUser['role'];
 type Organization = { name: string; serviceArea: string; contactEmail: string; supportPhone: string; timezone: string };
 type Permissions = Record<string, Record<string, boolean>>;
 type StaffAccount = { id: number; staffId?: string; name: string; email: string; role: Role; active: boolean; tempPassword?: boolean };
+type PublishedUpdate = { id:number; type:'announcement'|'maintenance'; title:string; message:string; serviceArea:string; startsAt?:string; endsAt?:string; active:boolean };
 const staffRoles: Array<[Role, string]> = [
   ['executive', 'Executive'], ['regional_manager', 'Regional manager'], ['technical_officer', 'Technical officer'],
   ['field_technician', 'Field technician'], ['customer_service', 'Customer service'], ['customer', 'Customer'],
@@ -25,6 +26,8 @@ export default function Settings({ user, onUserChange }: { user: AccountUser; on
   const [error, setError] = useState('');
   const [staff, setStaff] = useState<StaffAccount[]>([]);
   const [staffForm, setStaffForm] = useState({ name: '', email: '', password: '', role: 'field_technician' as Role });
+  const [publishedUpdates,setPublishedUpdates]=useState<PublishedUpdate[]>([]);
+  const [updateForm,setUpdateForm]=useState({type:'announcement' as 'announcement'|'maintenance',title:'',message:'',serviceArea:'',startsAt:'',endsAt:''});
 
   const request = async <T,>(path: string, init: RequestInit = {}) => {
     const { response, body } = await apiRequest<T & { error?: string }>(path, init);
@@ -39,13 +42,17 @@ export default function Settings({ user, onUserChange }: { user: AccountUser; on
       (user.role==='administrator'||user.role==='super_administrator')
         ? request<StaffAccount[]>('/api/admin/users')
         : Promise.resolve([] as StaffAccount[]),
-    ]).then(([account, result, staffAccounts]) => {
+      (user.role==='administrator'||user.role==='super_administrator')
+        ? request<PublishedUpdate[]>('/api/updates')
+        : Promise.resolve([] as PublishedUpdate[]),
+    ]).then(([account, result, staffAccounts, updates]) => {
       setName(account.user.name);
       setEmailNotifications(Boolean(account.preferences.emailNotifications));
       setInAppNotifications(Boolean(account.preferences.inAppNotifications));
       setOrganization({ ...defaultOrg, ...result.settings.organization });
       setPermissions(result.settings.rolePermissions ?? {});
       setStaff(staffAccounts);
+      setPublishedUpdates(updates);
     }).catch(err => setError(err instanceof Error ? err.message : 'Could not load settings'));
   }, []);
 
@@ -98,6 +105,19 @@ export default function Settings({ user, onUserChange }: { user: AccountUser; on
       setStaff(items=>items.map(item=>item.id===account.id?{...item,tempPassword:true}:item));
     }catch(err){setError(err instanceof Error?err.message:'Could not reset staff password')}
   };
+  const publishUpdate = submit(async () => {
+    const created=await request<PublishedUpdate>('/api/updates',{method:'POST',body:JSON.stringify(updateForm)});
+    setPublishedUpdates(items=>[created,...items]);
+    setUpdateForm({type:'announcement',title:'',message:'',serviceArea:'',startsAt:'',endsAt:''});
+    setNotice(`${created.type==='maintenance'?'Maintenance notice':'Announcement'} published.`);
+  });
+  const setUpdateActive = async (update: PublishedUpdate, active: boolean) => {
+    try{
+      const saved=await request<PublishedUpdate>(`/api/updates/${update.id}`,{method:'PATCH',body:JSON.stringify({active})});
+      setPublishedUpdates(items=>items.map(item=>item.id===update.id?saved:item));
+      setNotice(active?'Update published.':'Update deactivated.');
+    }catch(err){setError(err instanceof Error?err.message:'Could not update published notice')}
+  };
 
   return <div className="settings-stack">
     {notice&&<div className="settings-message" role="status">{notice}</div>}{error&&<div className="settings-error" role="alert">{error}</div>}
@@ -141,6 +161,16 @@ export default function Settings({ user, onUserChange }: { user: AccountUser; on
             {staff.map(account=><tr key={account.id}><td><b>{account.staffId??'—'}</b></td><td>{account.name}</td><td>{account.email}</td><td><select aria-label={`Role for ${account.name}`} value={account.role} onChange={event=>void updateStaff(account.id,{role:event.target.value as Role})}>{user.role==='super_administrator'&&<><option value="super_administrator">Super administrator</option><option value="administrator">Administrator</option></>}<option value="customer">Customer</option>{staffRoles.map(([role,label])=><option key={role} value={role}>{label}</option>)}</select></td><td><label className="settings-check"><input type="checkbox" checked={account.active} onChange={event=>void updateStaff(account.id,{active:event.target.checked})}/> Active</label>{account.tempPassword&&<small> Temporary password pending</small>}</td><td>{user.role==='super_administrator'&&account.role!=='customer'&&<button type="button" className="text-button" onClick={()=>void resetStaffPassword(account)}>Reset password</button>}</td></tr>)}
           </tbody></table>
         </div>
+      </form>
+      <form className="panel settings-card" onSubmit={publishUpdate}>
+        <div><h2>Public announcements and maintenance</h2><p>Publish verified notices for customers and all staff. Published notices require no customer sign-in.</p></div>
+        <label>Notice type<select value={updateForm.type} onChange={event=>setUpdateForm({...updateForm,type:event.target.value as 'announcement'|'maintenance'})}><option value="announcement">Announcement</option><option value="maintenance">Planned maintenance</option></select></label>
+        <label>Title<input required maxLength={150} value={updateForm.title} onChange={event=>setUpdateForm({...updateForm,title:event.target.value})}/></label>
+        <label>Message<textarea required maxLength={2000} value={updateForm.message} onChange={event=>setUpdateForm({...updateForm,message:event.target.value})}/></label>
+        <label>Service area<input maxLength={150} value={updateForm.serviceArea} onChange={event=>setUpdateForm({...updateForm,serviceArea:event.target.value})}/></label>
+        {updateForm.type==='maintenance'&&<><label>Starts at<input type="datetime-local" value={updateForm.startsAt} onChange={event=>setUpdateForm({...updateForm,startsAt:event.target.value})}/></label><label>Ends at<input type="datetime-local" value={updateForm.endsAt} onChange={event=>setUpdateForm({...updateForm,endsAt:event.target.value})}/></label></>}
+        <button className="primary">Publish notice</button>
+        <div className="settings-table-wrap"><table className="settings-permissions"><thead><tr><th>Type</th><th>Title</th><th>Area</th><th>Status</th></tr></thead><tbody>{publishedUpdates.map(update=><tr key={update.id}><td>{update.type==='maintenance'?'Maintenance':'Announcement'}</td><td>{update.title}</td><td>{update.serviceArea||'All areas'}</td><td><label className="settings-check"><input type="checkbox" checked={update.active} onChange={event=>void setUpdateActive(update,event.target.checked)}/> Published</label></td></tr>)}</tbody></table></div>
       </form>
       <form className="panel settings-card" onSubmit={savePermissions}>
         <div><h2>Team roles and permissions</h2><p>{user.role==='super_administrator'?'Super administrators can provision administrators and all staff roles.':'Configure operational staff role permissions.'}</p></div>

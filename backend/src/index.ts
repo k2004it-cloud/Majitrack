@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS incident_sequences(year INTEGER PRIMARY KEY, next_num
 CREATE TABLE IF NOT EXISTS work_orders(id TEXT PRIMARY KEY, incident_id TEXT, title TEXT NOT NULL, description TEXT NOT NULL, assigned_to INTEGER REFERENCES users(id), status TEXT NOT NULL, priority TEXT NOT NULL, due_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS telemetry_readings(id INTEGER PRIMARY KEY, site_name TEXT NOT NULL, sensor_id TEXT NOT NULL, metric TEXT NOT NULL, value REAL NOT NULL, unit TEXT NOT NULL, status TEXT NOT NULL, recorded_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS notifications(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,title TEXT NOT NULL,message TEXT NOT NULL,incident_id TEXT,read_at TEXT,created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS published_updates(id INTEGER PRIMARY KEY,type TEXT NOT NULL,title TEXT NOT NULL,message TEXT NOT NULL,service_area TEXT NOT NULL DEFAULT '',starts_at TEXT,ends_at TEXT,published_at TEXT NOT NULL,published_by INTEGER NOT NULL REFERENCES users(id),active INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS account_tokens(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,type TEXT NOT NULL,token_hash TEXT NOT NULL,expires_at TEXT NOT NULL,used_at TEXT,created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS login_attempts(key TEXT PRIMARY KEY,count INTEGER NOT NULL,reset_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS password_reset_requests(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,staff_id TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'Pending',created_at TEXT NOT NULL,resolved_at TEXT);
@@ -248,6 +249,61 @@ app.post('/api/notifications/read-all',auth,(req,res)=>{
   const now=new Date().toISOString();
   db.prepare('UPDATE notifications SET read_at=COALESCE(read_at,?) WHERE user_id=?').run(now,req.user!.id);
   res.json({status:'all notifications read'});
+});
+app.get('/api/public/updates',(req,res)=>{
+  const type=typeof req.query.type==='string'?req.query.type:undefined;
+  if(type&&!['announcement','maintenance'].includes(type))return res.status(400).json({error:'Invalid update type'});
+  const now=new Date().toISOString();
+  const rows=db.prepare(`SELECT id,type,title,message,service_area AS serviceArea,starts_at AS startsAt,ends_at AS endsAt,published_at AS publishedAt
+    FROM published_updates
+    WHERE active=1
+      AND (starts_at IS NULL OR starts_at<=?)
+      AND (ends_at IS NULL OR ends_at>=?)
+      ${type?'AND type=?':''}
+    ORDER BY published_at DESC`).all(...(type?[now,now,type]:[now,now])) as unknown[];
+  res.json(rows);
+});
+app.get('/api/updates',auth,(req,res)=>{
+  const now=new Date().toISOString();
+  const rows=db.prepare(`SELECT id,type,title,message,service_area AS serviceArea,starts_at AS startsAt,ends_at AS endsAt,published_at AS publishedAt,published_by AS publishedBy,active
+    FROM published_updates
+    WHERE (starts_at IS NULL OR starts_at<=?) AND (ends_at IS NULL OR ends_at>=?)
+    ORDER BY published_at DESC`).all(now,now);
+  res.json(rows);
+});
+app.post('/api/updates',auth,(req,res)=>{
+  if(req.user?.role!=='super_administrator'&&req.user?.role!=='administrator')return res.status(403).json({error:'Only administrators can publish public updates'});
+  const {type,title,message,serviceArea,startsAt,endsAt}=req.body as {type?:string,title?:string,message?:string,serviceArea?:string,startsAt?:string,endsAt?:string};
+  if(!type||!['announcement','maintenance'].includes(type))return res.status(400).json({error:'Type must be announcement or maintenance'});
+  if(!title?.trim()||!message?.trim())return res.status(400).json({error:'Title and message are required'});
+  if(title.trim().length>150||message.trim().length>2000||((serviceArea?.trim().length??0)>150))return res.status(400).json({error:'One or more update fields are too long'});
+  if(startsAt&&Number.isNaN(Date.parse(startsAt)))return res.status(400).json({error:'Invalid start date'});
+  if(endsAt&&Number.isNaN(Date.parse(endsAt)))return res.status(400).json({error:'Invalid end date'});
+  if(startsAt&&endsAt&&Date.parse(endsAt)<Date.parse(startsAt))return res.status(400).json({error:'End date cannot precede start date'});
+  const publishedAt=new Date().toISOString();
+  const result=db.prepare('INSERT INTO published_updates(type,title,message,service_area,starts_at,ends_at,published_at,published_by,active) VALUES(?,?,?,?,?,?,?,?,1)')
+    .run(type,title.trim(),message.trim(),serviceArea?.trim()??'',startsAt?new Date(startsAt).toISOString():null,endsAt?new Date(endsAt).toISOString():null,publishedAt,req.user!.id);
+  const staff=db.prepare("SELECT id FROM users WHERE role!='customer' AND active=1").all() as Array<{id:number}>;
+  const insert=db.prepare('INSERT INTO notifications(user_id,title,message,created_at) VALUES(?,?,?,?)');
+  for(const account of staff)insert.run(account.id,title.trim(),message.trim(),publishedAt);
+  res.status(201).json(db.prepare('SELECT id,type,title,message,service_area AS serviceArea,starts_at AS startsAt,ends_at AS endsAt,published_at AS publishedAt,published_by AS publishedBy,active FROM published_updates WHERE id=?').get(Number(result.lastInsertRowid)));
+});
+app.patch('/api/updates/:id',auth,(req,res)=>{
+  if(req.user?.role!=='super_administrator'&&req.user?.role!=='administrator')return res.status(403).json({error:'Only administrators can update public updates'});
+  const id=Number(req.params.id);
+  const existing=db.prepare('SELECT id FROM published_updates WHERE id=?').get(id);
+  if(!existing)return res.status(404).json({error:'Published update not found'});
+  const {active,title,message,serviceArea,startsAt,endsAt}=req.body as {active?:boolean,title?:string,message?:string,serviceArea?:string,startsAt?:string|null,endsAt?:string|null};
+  if(active!==undefined&&typeof active!=='boolean')return res.status(400).json({error:'Active must be boolean'});
+  db.transaction(()=>{
+    if(title!==undefined)db.prepare('UPDATE published_updates SET title=? WHERE id=?').run(title.trim());
+    if(message!==undefined)db.prepare('UPDATE published_updates SET message=? WHERE id=?').run(message.trim());
+    if(serviceArea!==undefined)db.prepare('UPDATE published_updates SET service_area=? WHERE id=?').run(serviceArea.trim());
+    if(startsAt!==undefined)db.prepare('UPDATE published_updates SET starts_at=? WHERE id=?').run(startsAt?new Date(startsAt).toISOString():null);
+    if(endsAt!==undefined)db.prepare('UPDATE published_updates SET ends_at=? WHERE id=?').run(endsAt?new Date(endsAt).toISOString():null);
+    if(active!==undefined)db.prepare('UPDATE published_updates SET active=? WHERE id=?').run(active?1:0,id);
+  })();
+  res.json(db.prepare('SELECT id,type,title,message,service_area AS serviceArea,starts_at AS startsAt,ends_at AS endsAt,published_at AS publishedAt,published_by AS publishedBy,active FROM published_updates WHERE id=?').get(id));
 });
 app.get('/api/reports/summary',auth,roleCheck('read'),(req,res)=>{
   const rows=listIncidents.all() as Incident[];
