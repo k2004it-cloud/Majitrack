@@ -28,7 +28,7 @@ export default function CustomerWebsite({ reportIssue, trackIssue }: {
 
   return <div className="customer-site">
     <header className="customer-site-header">
-      <button className="customer-brand" onClick={()=>go('Home')}><img src="/majitrack-logo-wide.webp" alt="MajiTrack" /></button>
+      <button className="customer-brand" onClick={()=>go('Home')}><img src="/majitrack-logo-tight.webp" alt="MajiTrack" /></button>
       <nav aria-label="Public website navigation">
         {(['Home','About','Water services','Announcements','Maintenance','Customer services','FAQs','Contact'] as Section[]).map(item=><button className={section===item?'active':''} key={item} onClick={()=>go(item)}>{item}</button>)}
       </nav>
