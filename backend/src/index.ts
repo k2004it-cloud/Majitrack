@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS telemetry_readings(id INTEGER PRIMARY KEY, site_name 
 CREATE TABLE IF NOT EXISTS notifications(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,title TEXT NOT NULL,message TEXT NOT NULL,incident_id TEXT,read_at TEXT,created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS account_tokens(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,type TEXT NOT NULL,token_hash TEXT NOT NULL,expires_at TEXT NOT NULL,used_at TEXT,created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS login_attempts(key TEXT PRIMARY KEY,count INTEGER NOT NULL,reset_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS password_reset_requests(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,staff_id TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'Pending',created_at TEXT NOT NULL,resolved_at TEXT);
 CREATE INDEX IF NOT EXISTS idx_incidents_reported_by ON incidents(reported_by);
 CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status);
 CREATE INDEX IF NOT EXISTS idx_activity_incident_id ON activity(incident_id);`);
@@ -43,9 +44,19 @@ db.exec('CREATE INDEX IF NOT EXISTS idx_telemetry_recorded_at ON telemetry_readi
 try { db.exec('ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1'); } catch { /* existing database already has the migration */ }
 try { db.exec('ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0'); } catch { /* existing database already has the migration */ }
 try { db.exec('ALTER TABLE users ADD COLUMN temp_password INTEGER NOT NULL DEFAULT 0'); } catch { /* existing database already has the migration */ }
+try { db.exec('ALTER TABLE users ADD COLUMN staff_id TEXT'); } catch { /* existing database already has the migration */ }
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_staff_id ON users(staff_id)');
 try { db.exec('ALTER TABLE incidents ADD COLUMN latitude REAL'); } catch { /* migration already applied */ }
 try { db.exec('ALTER TABLE incidents ADD COLUMN longitude REAL'); } catch { /* migration already applied */ }
 db.prepare("UPDATE users SET active=0 WHERE email LIKE '%@majitrack.demo'").run();
+const assignStaffIds=db.transaction(()=>{
+  const staff=db.prepare("SELECT id,role,staff_id AS staffId FROM users WHERE role!='customer' AND (staff_id IS NULL OR staff_id='') ORDER BY id").all() as Array<{id:number,role:Role,staffId:string|null}>;
+  for(const account of staff){
+    const prefix=account.role==='super_administrator'?'SA':account.role==='administrator'?'ADM':account.role==='executive'?'EXE':account.role==='regional_manager'?'RM':account.role==='technical_officer'?'TO':account.role==='field_technician'?'FT':'CS';
+    db.prepare('UPDATE users SET staff_id=? WHERE id=?').run(`${prefix}-${String(account.id).padStart(5,'0')}`,account.id);
+  }
+});
+assignStaffIds();
 const initializeIncidentSequences = db.transaction(() => {
   const years = db.prepare("SELECT DISTINCT CAST(substr(id,4,4) AS INTEGER) AS year FROM incidents").all() as Array<{ year: number }>;
   for (const { year } of years) {
@@ -58,17 +69,17 @@ const bootstrapEmail = process.env.BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase();
 const bootstrapPassword = process.env.BOOTSTRAP_ADMIN_PASSWORD;
 const bootstrapName = process.env.BOOTSTRAP_ADMIN_NAME?.trim() || 'MajiTrack Administrator';
 if (bootstrapEmail && bootstrapPassword) {
-  db.prepare(`INSERT INTO users(name,email,password_hash,role,active) VALUES(?,?,?,'administrator',1)
-    ON CONFLICT(email) DO UPDATE SET name=excluded.name,password_hash=excluded.password_hash,role='administrator',active=1 WHERE users.active=0`)
-    .run(bootstrapName, bootstrapEmail, bcrypt.hashSync(bootstrapPassword, 12));
+  db.prepare(`INSERT INTO users(name,email,password_hash,role,active,temp_password,staff_id) VALUES(?,?,?,'administrator',1,1,?)
+    ON CONFLICT(email) DO UPDATE SET name=excluded.name,password_hash=excluded.password_hash,role='administrator',active=1,temp_password=1,staff_id=excluded.staff_id WHERE users.active=0`)
+    .run(bootstrapName, bootstrapEmail, bcrypt.hashSync(bootstrapPassword, 12), 'ADM-00001');
 }
 const superEmail = process.env.BOOTSTRAP_SUPER_ADMIN_EMAIL?.trim().toLowerCase();
 const superPassword = process.env.BOOTSTRAP_SUPER_ADMIN_PASSWORD;
 const superName = process.env.BOOTSTRAP_SUPER_ADMIN_NAME?.trim() || 'MajiTrack Super Administrator';
 if (superEmail && superPassword) {
-  db.prepare(`INSERT INTO users(name,email,password_hash,role,active) VALUES(?,?,?,'super_administrator',1)
-    ON CONFLICT(email) DO UPDATE SET name=excluded.name,password_hash=excluded.password_hash,role='super_administrator',active=1`)
-    .run(superName, superEmail, bcrypt.hashSync(superPassword, 12));
+  db.prepare(`INSERT INTO users(name,email,password_hash,role,active,temp_password,staff_id) VALUES(?,?,?,'super_administrator',1,1,?)
+    ON CONFLICT(email) DO UPDATE SET name=excluded.name,password_hash=excluded.password_hash,role='super_administrator',active=1,temp_password=1,staff_id=excluded.staff_id`)
+    .run(superName, superEmail, bcrypt.hashSync(superPassword, 12), 'SA-00001');
 }
 const settingDefaults = {
   organization: { name: 'MajiTrack', serviceArea: 'Nairobi County', contactEmail: '', supportPhone: '', timezone: 'Africa/Nairobi' },
@@ -124,7 +135,24 @@ app.get('/api/health',(_req,res)=>{
 const sessionCookie = 'majitrack_session';
 const setSession = (res:Response,user:User) => res.cookie(sessionCookie,jwt.sign(user,secret,{expiresIn:'12h'}),{httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',maxAge:12*60*60*1000,path:'/'});
 const cookieToken = (req:Request) => req.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith(`${sessionCookie}=`))?.slice(sessionCookie.length+1);
-app.post('/api/auth/login',loginRateLimit,(req,res)=>{const {email,password}=req.body as {email?:string,password?:string};if(!email||!password)return res.status(400).json({error:'Email and password are required'});const normalizedEmail=normalizeEmail(email);if(!isValidEmail(normalizedEmail))return res.status(400).json({error:'Enter a valid email address'});const record=db.prepare('SELECT id,name,email,password_hash AS passwordHash,role,temp_password AS tempPassword FROM users WHERE email=? AND active=1').get(normalizedEmail) as (User&{passwordHash:string,tempPassword:number})|undefined;if(!record||!bcrypt.compareSync(password,record.passwordHash))return res.status(401).json({error:'Email or password is incorrect'});db.prepare('DELETE FROM login_attempts WHERE key=?').run(req.ip||req.socket.remoteAddress||'unknown');const user:User={id:record.id,name:record.name,email:record.email,role:record.role,mustChangePassword:record.tempPassword===1};setSession(res,user);res.json({user});});
+app.post('/api/auth/login',loginRateLimit,(req,res)=>{
+  const {email,staffId,password,audience}=req.body as {email?:string,staffId?:string,password?:string,audience?:'customer'|'staff'};
+  if(!password)return res.status(400).json({error:'Password is required'});
+  let record: (User&{passwordHash:string,tempPassword:number})|undefined;
+  if(audience==='staff'){
+    if(!staffId?.trim())return res.status(400).json({error:'Staff ID is required'});
+    record=db.prepare('SELECT id,name,email,password_hash AS passwordHash,role,temp_password AS tempPassword FROM users WHERE upper(staff_id)=upper(?) AND role!=? AND active=1').get(staffId.trim(),'customer') as (User&{passwordHash:string,tempPassword:number})|undefined;
+  }else{
+    if(!email?.trim())return res.status(400).json({error:'Email is required'});
+    const normalizedEmail=normalizeEmail(email);
+    if(!isValidEmail(normalizedEmail))return res.status(400).json({error:'Enter a valid email address'});
+    record=db.prepare("SELECT id,name,email,password_hash AS passwordHash,role,temp_password AS tempPassword FROM users WHERE email=? AND role='customer' AND active=1").get(normalizedEmail) as (User&{passwordHash:string,tempPassword:number})|undefined;
+  }
+  if(!record||!bcrypt.compareSync(password,record.passwordHash))return res.status(401).json({error:audience==='staff'?'Staff ID or password is incorrect':'Email or password is incorrect'});
+  db.prepare('DELETE FROM login_attempts WHERE key=?').run(req.ip||req.socket.remoteAddress||'unknown');
+  const user:User={id:record.id,name:record.name,email:record.email,role:record.role,mustChangePassword:record.tempPassword===1};
+  setSession(res,user);res.json({user});
+});
 app.post('/api/auth/register',(req,res)=>{const {name,email,password}=req.body as {name?:string,email?:string,password?:string};if(!name?.trim()||!email?.trim()||!password)return res.status(400).json({error:'Name, email and password are required'});const normalizedEmail=normalizeEmail(email);if(name.trim().length>100||!isValidEmail(normalizedEmail))return res.status(400).json({error:'Enter a valid email and a name of 100 characters or fewer'});if(!isStrongPassword(password))return res.status(400).json({error:'Use at least 12 characters with upper and lower case letters and a number'});try{const result=db.prepare("INSERT INTO users(name,email,password_hash,role) VALUES(?,?,?,'customer')").run(name.trim(),normalizedEmail,bcrypt.hashSync(password,12));const user={id:Number(result.lastInsertRowid),name:name.trim(),email:normalizedEmail,role:'customer' as Role};db.prepare('INSERT INTO user_preferences(user_id) VALUES(?)').run(user.id);setSession(res,user);res.status(201).json({user});}catch(error){if(error instanceof Error&&error.message.includes('UNIQUE'))return res.status(409).json({error:'An account with this email already exists'});res.status(500).json({error:'Could not create account'});}});
 app.post('/api/auth/forgot',(req,res)=>{
   const normalizedEmail=normalizeEmail(typeof req.body?.email==='string'?req.body.email:'');
@@ -140,6 +168,20 @@ app.post('/api/auth/forgot',(req,res)=>{
   }
   res.json({status:'If an account exists, a reset token has been issued.'});
 });
+app.post('/api/auth/staff/forgot',(req,res)=>{
+  const {staffId,email}=req.body as {staffId?:string,email?:string};
+  if(!staffId?.trim()||!email?.trim())return res.status(400).json({error:'Staff ID and email are required'});
+  const normalizedEmail=normalizeEmail(email);
+  const user=db.prepare("SELECT id FROM users WHERE upper(staff_id)=upper(?) AND lower(email)=? AND role!='customer' AND active=1").get(staffId.trim(),normalizedEmail) as {id:number}|undefined;
+  if(user){
+    db.prepare('UPDATE account_tokens SET used_at=? WHERE user_id=? AND type=? AND used_at IS NULL').run(new Date().toISOString(),user.id,'password-reset');
+    const token=randomBytes(32).toString('hex');
+    db.prepare('INSERT INTO account_tokens(user_id,type,token_hash,expires_at,created_at) VALUES(?,?,?,?,?)')
+      .run(user.id,'password-reset',createHash('sha256').update(token).digest('hex'),new Date(Date.now()+30*60*1000).toISOString(),new Date().toISOString());
+    if(process.env.NODE_ENV!=='production')return res.json({status:'If the staff details match, a reset token has been issued.',resetToken:token});
+  }
+  res.json({status:'If the staff details match, a reset token has been issued.'});
+});
 app.post('/api/auth/reset',(req,res)=>{
   const {token,password}=req.body as {token?:string,password?:string};
   if(!token||!isStrongPassword(password??''))return res.status(400).json({error:'A valid reset token and strong password are required'});
@@ -147,7 +189,7 @@ app.post('/api/auth/reset',(req,res)=>{
   const record=db.prepare("SELECT id,user_id,expires_at FROM account_tokens WHERE type='password-reset' AND token_hash=? AND used_at IS NULL").get(tokenHash) as {id:number,user_id:number,expires_at:string}|undefined;
   if(!record||new Date(record.expires_at).getTime()<Date.now())return res.status(400).json({error:'Reset token is invalid or expired'});
   db.transaction(()=>{
-    db.prepare('UPDATE users SET password_hash=?,temp_password=0 WHERE id=?').run(bcrypt.hashSync(password!,12),record.user_id);
+    db.prepare('UPDATE users SET password_hash=?,temp_password=1 WHERE id=?').run(bcrypt.hashSync(password!,12),record.user_id);
     db.prepare('UPDATE account_tokens SET used_at=? WHERE id=?').run(new Date().toISOString(),record.id);
   })();
   res.json({status:'Password reset successfully'});
@@ -220,7 +262,7 @@ app.put('/api/settings/organization',auth,(req,res)=>{if(req.user?.role!=='admin
 app.put('/api/settings/role-permissions',auth,(req,res)=>{if(req.user?.role!=='administrator'&&req.user?.role!=='super_administrator')return res.status(403).json({error:'Administrator access required'});const permissions=req.body as Record<string,Record<string,boolean>>;const roles=Object.keys(settingDefaults.rolePermissions);const actions=['read','create','update','assign'];if(!permissions||roles.some(role=>!permissions[role]||actions.some(action=>typeof permissions[role][action]!=='boolean')))return res.status(400).json({error:'Provide permissions for each supported staff role and action'});if(permissions.administrator||permissions.super_administrator)return res.status(400).json({error:'Administrator permissions are always enabled'});db.prepare('INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').run('rolePermissions',JSON.stringify(permissions),new Date().toISOString());res.json(permissions);});
 app.get('/api/admin/users',auth,(req,res)=>{
   if(req.user?.role!=='administrator'&&req.user?.role!=='super_administrator')return res.status(403).json({error:'Administrator access required'});
-  res.json(db.prepare('SELECT id,name,email,role,active,temp_password AS tempPassword FROM users ORDER BY name COLLATE NOCASE').all());
+  res.json(db.prepare('SELECT id,staff_id AS staffId,name,email,role,active,temp_password AS tempPassword FROM users ORDER BY name COLLATE NOCASE').all());
 });
 app.post('/api/admin/users',auth,(req,res)=>{
   if(req.user?.role!=='administrator'&&req.user?.role!=='super_administrator')return res.status(403).json({error:'Administrator access required'});
@@ -232,8 +274,12 @@ app.post('/api/admin/users',auth,(req,res)=>{
   if(name.trim().length>100||!isValidEmail(normalizedEmail)||!isStrongPassword(password))return res.status(400).json({error:'Enter a valid name, email and strong temporary password'});
   try{
     const result=db.prepare('INSERT INTO users(name,email,password_hash,role,active,temp_password) VALUES(?,?,?,?,1,1)').run(name.trim(),normalizedEmail,bcrypt.hashSync(password,12),role);
-    db.prepare('INSERT INTO user_preferences(user_id) VALUES(?)').run(Number(result.lastInsertRowid));
-    res.status(201).json(db.prepare('SELECT id,name,email,role,active,temp_password AS tempPassword FROM users WHERE id=?').get(Number(result.lastInsertRowid)));
+    const accountId=Number(result.lastInsertRowid);
+    const prefix=role==='super_administrator'?'SA':role==='administrator'?'ADM':role==='executive'?'EXE':role==='regional_manager'?'RM':role==='technical_officer'?'TO':role==='field_technician'?'FT':'CS';
+    const staffId=`${prefix}-${String(accountId).padStart(5,'0')}`;
+    db.prepare('UPDATE users SET staff_id=? WHERE id=?').run(staffId,accountId);
+    db.prepare('INSERT INTO user_preferences(user_id) VALUES(?)').run(accountId);
+    res.status(201).json(db.prepare('SELECT id,staff_id AS staffId,name,email,role,active,temp_password AS tempPassword FROM users WHERE id=?').get(accountId));
   }catch(error){
     if(error instanceof Error&&error.message.includes('UNIQUE'))return res.status(409).json({error:'A user with this email already exists'});
     res.status(500).json({error:'Could not create staff account'});
@@ -261,7 +307,30 @@ app.patch('/api/admin/users/:id',auth,(req,res)=>{
     if(active!==undefined)db.prepare('UPDATE users SET active=? WHERE id=?').run(active?1:0,id);
     if(password!==undefined)db.prepare('UPDATE users SET password_hash=?,temp_password=1 WHERE id=?').run(bcrypt.hashSync(password,12),id);
   })();
-  res.json(db.prepare('SELECT id,name,email,role,active,temp_password AS tempPassword FROM users WHERE id=?').get(id));
+  res.json(db.prepare('SELECT id,staff_id AS staffId,name,email,role,active,temp_password AS tempPassword FROM users WHERE id=?').get(id));
+});
+app.post('/api/admin/users/:id/reset-password',auth,(req,res)=>{
+  if(req.user?.role!=='super_administrator')return res.status(403).json({error:'Only a super administrator can reset staff passwords'});
+  const id=Number(req.params.id);
+  const account=db.prepare("SELECT id,staff_id AS staffId,name,email,role FROM users WHERE id=? AND role!='customer' AND active=1").get(id) as {id:number,staffId:string,name:string,email:string,role:Role}|undefined;
+  if(!account)return res.status(404).json({error:'Staff account not found'});
+  const temporaryPassword=`Temp-${randomBytes(6).toString('hex')}-A1`;
+  db.prepare('UPDATE users SET password_hash=?,temp_password=1 WHERE id=?').run(bcrypt.hashSync(temporaryPassword,12),id);
+  res.json({status:'Temporary password reset',staffId:account.staffId,temporaryPassword,mustChangePassword:true});
+});
+app.post('/api/auth/staff/reset-request',(req,res)=>{
+  const {staffId}=req.body as {staffId?:string};
+  if(!staffId?.trim())return res.status(400).json({error:'Staff ID is required'});
+  const account=db.prepare("SELECT id,staff_id AS staffId FROM users WHERE upper(staff_id)=upper(?) AND role!='customer' AND active=1").get(staffId.trim()) as {id:number,staffId:string}|undefined;
+  if(account){
+    db.prepare("INSERT INTO password_reset_requests(user_id,staff_id,status,created_at) VALUES(?,?, 'Pending',?)").run(account.id,account.staffId,new Date().toISOString());
+  }
+  res.json({status:'If the staff account exists, a password reset request was sent to the super administrator.'});
+});
+app.get('/api/admin/password-reset-requests',auth,(req,res)=>{
+  if(req.user?.role!=='super_administrator')return res.status(403).json({error:'Super administrator access required'});
+  res.json(db.prepare(`SELECT r.id,r.staff_id AS staffId,u.name,u.email,r.status,r.created_at AS createdAt,r.resolved_at AS resolvedAt
+    FROM password_reset_requests r JOIN users u ON u.id=r.user_id ORDER BY r.created_at DESC`).all());
 });
 app.get('/api/incidents',auth,roleCheck('read'),(req,res)=>{let rows=listIncidents.all() as Incident[];if(req.user?.role==='customer')rows=rows.filter(i=>i.reportedBy===req.user?.id);const limit=Math.min(Math.max(Number(req.query.limit)||500,1),1000);const page=Math.max(Number(req.query.page)||1,1);const offset=(page-1)*limit;res.set('X-Total-Count',String(rows.length));res.set('X-Page',String(page));res.set('X-Page-Size',String(limit));res.json(rows.slice(offset,offset+limit));});
 app.get('/api/incidents/:id',auth,(req,res)=>{const item=getIncident.get(req.params.id) as Incident|undefined;if(!item)return res.status(404).json({error:'Incident not found'});if(req.user?.role==='customer'&&item.reportedBy!==req.user.id)return res.status(404).json({error:'Incident not found'});res.json(item);});

@@ -5,7 +5,7 @@ import { apiRequest } from './api';
 type Role = AccountUser['role'];
 type Organization = { name: string; serviceArea: string; contactEmail: string; supportPhone: string; timezone: string };
 type Permissions = Record<string, Record<string, boolean>>;
-type StaffAccount = { id: number; name: string; email: string; role: Role; active: boolean; tempPassword?: boolean };
+type StaffAccount = { id: number; staffId?: string; name: string; email: string; role: Role; active: boolean; tempPassword?: boolean };
 const staffRoles: Array<[Role, string]> = [
   ['executive', 'Executive'], ['regional_manager', 'Regional manager'], ['technical_officer', 'Technical officer'],
   ['field_technician', 'Field technician'], ['customer_service', 'Customer service'], ['customer', 'Customer'],
@@ -89,6 +89,15 @@ export default function Settings({ user, onUserChange }: { user: AccountUser; on
       setError(err instanceof Error ? err.message : 'Could not update staff account');
     }
   };
+  const resetStaffPassword = async (account: StaffAccount) => {
+    if(user.role!=='super_administrator')return;
+    setError('');
+    try{
+      const result=await request<{staffId:string;temporaryPassword:string}>(`/api/admin/users/${account.id}/reset-password`,{method:'POST'});
+      setNotice(`Temporary password reset for ${result.staffId}: ${result.temporaryPassword}`);
+      setStaff(items=>items.map(item=>item.id===account.id?{...item,tempPassword:true}:item));
+    }catch(err){setError(err instanceof Error?err.message:'Could not reset staff password')}
+  };
 
   return <div className="settings-stack">
     {notice&&<div className="settings-message" role="status">{notice}</div>}{error&&<div className="settings-error" role="alert">{error}</div>}
@@ -128,8 +137,8 @@ export default function Settings({ user, onUserChange }: { user: AccountUser; on
         <label>Role<select value={staffForm.role} onChange={event=>setStaffForm({...staffForm,role:event.target.value as Role})}>{user.role==='super_administrator'&&<><option value="super_administrator">Super administrator</option><option value="administrator">Administrator</option></>}<option value="executive">Executive</option><option value="regional_manager">Regional manager</option><option value="technical_officer">Technical officer</option><option value="field_technician">Field technician</option><option value="customer_service">Customer service</option></select></label>
         <button className="primary">Create staff account</button>
         <div className="settings-table-wrap">
-          <table className="settings-permissions"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th></tr></thead><tbody>
-            {staff.map(account=><tr key={account.id}><td>{account.name}</td><td>{account.email}</td><td><select aria-label={`Role for ${account.name}`} value={account.role} onChange={event=>void updateStaff(account.id,{role:event.target.value as Role})}>{user.role==='super_administrator'&&<><option value="super_administrator">Super administrator</option><option value="administrator">Administrator</option></>}<option value="customer">Customer</option>{staffRoles.map(([role,label])=><option key={role} value={role}>{label}</option>)}</select></td><td><label className="settings-check"><input type="checkbox" checked={account.active} onChange={event=>void updateStaff(account.id,{active:event.target.checked})}/> Active</label>{account.tempPassword&&<small> Temporary password pending</small>}</td></tr>)}
+          <table className="settings-permissions"><thead><tr><th>Staff ID</th><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Password</th></tr></thead><tbody>
+            {staff.map(account=><tr key={account.id}><td><b>{account.staffId??'—'}</b></td><td>{account.name}</td><td>{account.email}</td><td><select aria-label={`Role for ${account.name}`} value={account.role} onChange={event=>void updateStaff(account.id,{role:event.target.value as Role})}>{user.role==='super_administrator'&&<><option value="super_administrator">Super administrator</option><option value="administrator">Administrator</option></>}<option value="customer">Customer</option>{staffRoles.map(([role,label])=><option key={role} value={role}>{label}</option>)}</select></td><td><label className="settings-check"><input type="checkbox" checked={account.active} onChange={event=>void updateStaff(account.id,{active:event.target.checked})}/> Active</label>{account.tempPassword&&<small> Temporary password pending</small>}</td><td>{user.role==='super_administrator'&&account.role!=='customer'&&<button type="button" className="text-button" onClick={()=>void resetStaffPassword(account)}>Reset password</button>}</td></tr>)}
           </tbody></table>
         </div>
       </form>

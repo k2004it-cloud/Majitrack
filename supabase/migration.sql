@@ -7,6 +7,7 @@ create table public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   name text not null,
   email text not null unique,
+  staff_id text unique,
   role public.app_role not null default 'customer',
   active boolean not null default true,
   temp_password boolean not null default false,
